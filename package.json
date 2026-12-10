@@ -8,7 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "validate:pricelists": "node scripts/validate-pricelists.mjs"
+    "test": "node --import ./tests/ts-loader.mjs --test",
+    "validate:pricelists": "node scripts/validate-pricelists.mjs",
+    "check": "npm run validate:pricelists && npm test && npm run typecheck && npm run build"
   },
   "dependencies": {
     "jspdf": "2.5.1",

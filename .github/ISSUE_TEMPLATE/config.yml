@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Project Workflow & Handbook
+    url: https://github.com/adiiiiiitya92-prog/pannel-builder-saas/blob/main/WORKFLOW.md
+    about: Branching, QA matrix, price list updates, and release process
