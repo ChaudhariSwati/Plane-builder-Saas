@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "validate:pricelists": "node scripts/validate-pricelists.mjs"
   },
   "dependencies": {
     "jspdf": "2.5.1",
