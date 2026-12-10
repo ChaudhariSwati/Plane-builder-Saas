@@ -1,0 +1,40 @@
+{
+  "lists": [
+    {
+      "id": "lt-lk-esp-2026-08-15",
+      "brand": "L&T (Lauritz Knudsen)",
+      "name": "ESP Price List",
+      "effectiveDate": "2026-08-15",
+      "file": "lt-lk-esp-2026-08-15.json",
+      "defaultDiscount": 65,
+      "version": 2
+    },
+    {
+      "id": "abb-ep-2026-08-10",
+      "brand": "ABB",
+      "name": "Electrification Products Price List",
+      "effectiveDate": "2026-08-10",
+      "file": "abb-ep-2026-08-10.json",
+      "defaultDiscount": 0,
+      "version": 2
+    },
+    {
+      "id": "siemens-allinone-2026-07-01",
+      "brand": "Siemens",
+      "name": "All in One Price List",
+      "effectiveDate": "2026-07-01",
+      "file": "siemens-allinone-2026-07-01.json",
+      "defaultDiscount": 0,
+      "version": 2
+    },
+    {
+      "id": "schneider-2026-06-10",
+      "brand": "Schneider Electric",
+      "name": "Acti9, Easy9, MCCB, EZC, TeSys",
+      "effectiveDate": "2026-06-10",
+      "file": "schneider-2026-06-10.json",
+      "defaultDiscount": 0,
+      "version": 2
+    }
+  ]
+}
