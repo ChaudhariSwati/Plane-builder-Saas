@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import CatSearch from '../components/CatSearch';
 import ProductFinder from '../components/ProductFinder';
 import AccessoryPanel from '../components/AccessoryPanel';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
+import { buildPartyFromLead } from '../lib/operations';
 import { lineTotals, quoteTotals } from '../lib/pricing';
 import { downloadQuotePdf } from '../lib/pdf';
 import { exportQuoteExcel } from '../lib/excel';
 import { loadDraft, saveDraft } from '../services/storage';
-import type { Quote, QuoteItem, SearchHit } from '../types';
+import type { Quote, QuoteItem, QuoteStatus, SearchHit } from '../types';
+
+const QUOTE_STATUSES: QuoteStatus[] = ['Draft', 'Sent', 'Revised', 'Approved', 'Rejected'];
 
 const blankQuote = (gst: number): Quote => ({
   id: uid(),
@@ -19,36 +22,53 @@ const blankQuote = (gst: number): Quote => ({
   items: [],
   gstRate: gst,
   notes: '',
+  status: 'Draft',
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
 });
 
 export default function QuoteEditor() {
   const { id } = useParams();
+  const [params] = useSearchParams();
+  const leadIdParam = params.get('leadId');
   const nav = useNavigate();
-  const { quotes, profile, upsertQuote, takeQuoteNumber, toast } = useApp();
+  const { quotes, leads, profile, upsertQuote, upsertLead, takeQuoteNumber, toast } = useApp();
   const [q, setQ] = useState<Quote | null>(null);
   const [bulkDisc, setBulkDisc] = useState('');
   const [mode, setMode] = useState<'cat' | 'find'>('cat');
   const isSaved = !!id;
 
-  // Load: an existing quotation, or the unsaved draft for "New Quote".
+  // Load: an existing quotation, a Lead-linked quote, or the unsaved draft for "New Quote".
   useEffect(() => {
     if (id) {
       if (q && q.id === id) return;
       const found = quotes.find((x) => x.id === id);
       setQ(found ? structuredClone(found) : null);
+    } else if (leadIdParam) {
+      if (q && q.leadId === leadIdParam) return;
+      const lead = leads.find((l) => l.id === leadIdParam);
+      if (lead) {
+        const linked: Quote = {
+          ...blankQuote(profile.defaultGst),
+          leadId: lead.id,
+          party: buildPartyFromLead(lead),
+          notes: lead.requirementNotes || '',
+        };
+        setQ(linked);
+      } else {
+        setQ(blankQuote(profile.defaultGst));
+      }
     } else {
       if (q) return;
       loadDraft().then((d) => setQ(d && !quotes.some((x) => x.id === d.id) ? d : blankQuote(profile.defaultGst)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, quotes]);
+  }, [id, leadIdParam, quotes, leads]);
 
-  // Keep the draft safe while typing.
+  // Keep the draft safe while typing (only for standalone unsaved drafts).
   useEffect(() => {
-    if (q && !isSaved) saveDraft(q);
-  }, [q, isSaved]);
+    if (q && !isSaved && !leadIdParam) saveDraft(q);
+  }, [q, isSaved, leadIdParam]);
 
   if (!q) {
     return <div className="card center muted">{id ? 'Quotation not found.' : 'Loading…'}</div>;
@@ -84,11 +104,20 @@ export default function QuoteEditor() {
 
   async function save(): Promise<Quote> {
     const number = q!.number || (await takeQuoteNumber());
-    const saved = { ...q!, number, updatedAt: new Date().toISOString() };
+    const saved: Quote = { ...q!, number, status: q!.status ?? 'Draft', updatedAt: new Date().toISOString() };
     await upsertQuote(saved);
+    if (saved.leadId) {
+      const lead = leads.find((l) => l.id === saved.leadId);
+      if (lead) {
+        const nextLeadStatus = saved.status === 'Approved' ? 'Won' : saved.status === 'Rejected' ? 'Lost' : 'Quoted';
+        if (lead.status !== nextLeadStatus) {
+          await upsertLead({ ...lead, status: nextLeadStatus, updatedAt: new Date().toISOString() });
+        }
+      }
+    }
     setQ(saved);
     if (!isSaved) {
-      saveDraft(blankQuote(profile.defaultGst));
+      if (!leadIdParam) saveDraft(blankQuote(profile.defaultGst));
       nav('/quotes/' + saved.id, { replace: true });
     }
     return saved;
@@ -119,15 +148,28 @@ export default function QuoteEditor() {
     }
   }
 
+  const linkedLead = q.leadId ? leads.find((l) => l.id === q.leadId) : undefined;
+
   return (
     <div className="editor">
       <div className="page-head">
         <div>
+          <div className="breadcrumb">Sales &amp; Pre-Sales &gt; Quotations &gt; {isSaved ? q.number : 'New'}</div>
           <h1>{isSaved ? `Quotation ${q.number}` : 'New Quotation'}</h1>
-          <p className="muted">{isSaved ? `Last saved ${new Date(q.updatedAt).toLocaleString('en-IN')}` : 'Fill party details, add items, download PDF.'}</p>
+          <p className="muted">
+            {linkedLead
+              ? `Linked to Lead: ${linkedLead.customerName} (${linkedLead.city})`
+              : isSaved
+                ? `Last saved ${new Date(q.updatedAt).toLocaleString('en-IN')}`
+                : 'Fill party details, add items, download PDF.'}
+          </p>
         </div>
         {isSaved && (
-          <button className="btn" onClick={() => nav('/new')}>+ New quote</button>
+          <div className="actions" style={{ marginTop: 0 }}>
+            <button className="btn" onClick={() => nav('/payments')}>Payments</button>
+            <button className="btn" onClick={() => nav('/dispatch')}>Dispatch</button>
+            <button className="btn" onClick={() => nav('/new')}>+ New quote</button>
+          </div>
         )}
       </div>
 
@@ -140,6 +182,10 @@ export default function QuoteEditor() {
             <input value={q.party.mobile} inputMode="tel" onChange={(e) => setParty('mobile', e.target.value)} /></div>
           <div className="field"><label>Date</label>
             <input type="date" value={q.date} onChange={(e) => set({ date: e.target.value })} /></div>
+          <div className="field"><label>Quote status</label>
+            <select value={q.status ?? 'Draft'} onChange={(e) => set({ status: e.target.value as QuoteStatus })}>
+              {QUOTE_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
+            </select></div>
           <div className="field"><label>Address</label>
             <input value={q.party.address} onChange={(e) => setParty('address', e.target.value)} /></div>
           <div className="field"><label>Party GSTIN</label>

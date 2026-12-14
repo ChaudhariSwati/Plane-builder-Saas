@@ -1,7 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { CompanyProfile, PriceListMeta, PriceRow, Quote } from './types';
+import type {
+  CompanyProfile,
+  Complaint,
+  DispatchLine,
+  DispatchRecord,
+  Employee,
+  InventoryItem,
+  InventoryMovement,
+  Lead,
+  MovementType,
+  PaymentRecord,
+  PriceListMeta,
+  PriceRow,
+  Quote,
+  AttendanceRecord,
+} from './types';
 import * as db from './services/storage';
 import { PriceIndex } from './lib/pricing';
+import { catKey, uid } from './lib/format';
+import { applyInventoryDelta } from './lib/operations';
 
 interface Manifest {
   lists: { id: string; brand: string; name: string; effectiveDate: string; file: string; defaultDiscount: number; version?: number }[];
@@ -13,6 +30,14 @@ interface AppState {
   lists: PriceListMeta[];
   index: PriceIndex;
   quotes: Quote[];
+  leads: Lead[];
+  payments: PaymentRecord[];
+  inventory: InventoryItem[];
+  movements: InventoryMovement[];
+  dispatches: DispatchRecord[];
+  complaints: Complaint[];
+  employees: Employee[];
+  attendance: AttendanceRecord[];
   saveProfile: (p: CompanyProfile) => Promise<void>;
   addList: (meta: PriceListMeta, rows: PriceRow[]) => Promise<void>;
   updateList: (id: string, patch: Partial<PriceListMeta>) => Promise<void>;
@@ -21,6 +46,23 @@ interface AppState {
   upsertQuote: (q: Quote) => Promise<void>;
   removeQuote: (id: string) => Promise<void>;
   takeQuoteNumber: () => Promise<string>;
+  upsertLead: (l: Lead) => Promise<void>;
+  removeLead: (id: string) => Promise<void>;
+  upsertPayment: (p: PaymentRecord) => Promise<void>;
+  removePayment: (id: string) => Promise<void>;
+  upsertInventoryItem: (item: InventoryItem) => Promise<void>;
+  removeInventoryItem: (id: string) => Promise<void>;
+  adjustInventory: (itemId: string, delta: number, type: MovementType, referenceId: string, note: string) => Promise<void>;
+  upsertDispatch: (d: DispatchRecord) => Promise<void>;
+  removeDispatch: (id: string) => Promise<void>;
+  takeDispatchNumber: () => Promise<string>;
+  upsertComplaint: (c: Complaint) => Promise<void>;
+  removeComplaint: (id: string) => Promise<void>;
+  takeComplaintNumber: () => Promise<string>;
+  upsertEmployee: (e: Employee) => Promise<void>;
+  removeEmployee: (id: string) => Promise<void>;
+  upsertAttendance: (a: AttendanceRecord) => Promise<void>;
+  removeAttendance: (id: string) => Promise<void>;
   toast: (msg: string) => void;
 }
 
@@ -32,22 +74,47 @@ export function useApp() {
   return c;
 }
 
+function sortByCreatedDesc<T extends { createdAt: string }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [profile, setProfile] = useState<CompanyProfile>(db.defaultProfile);
   const [lists, setLists] = useState<PriceListMeta[]>([]);
   const [rowsById, setRowsById] = useState<Record<string, PriceRow[]>>({});
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [movements, setMovements] = useState<InventoryMovement[]>([]);
+  const [dispatches, setDispatches] = useState<DispatchRecord[]>([]);
+  const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [toastMsg, setToastMsg] = useState('');
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => setToastMsg((m) => (m === msg ? '' : m)), 2600);
+    window.setTimeout(() => setToastMsg((m) => (m === msg ? '' : m)), 2800);
   }, []);
 
   useEffect(() => {
     (async () => {
-      const [p, metas, qs] = await Promise.all([db.loadProfile(), db.loadListMetas(), db.loadQuotes()]);
+      const [p, metas, qs, ls, pays, inv, movs, disps, comps, emps, atts] = await Promise.all([
+        db.loadProfile(),
+        db.loadListMetas(),
+        db.loadQuotes(),
+        db.loadLeads(),
+        db.loadPayments(),
+        db.loadInventory(),
+        db.loadMovements(),
+        db.loadDispatches(),
+        db.loadComplaints(),
+        db.loadEmployees(),
+        db.loadAttendance(),
+      ]);
+
       let current = metas;
       // Install any built-in price list shipped in /public/pricelists that this browser does not have yet.
       try {
@@ -70,12 +137,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } catch (e) {
         console.error('Could not load built-in price lists', e);
       }
+
       const rows: Record<string, PriceRow[]> = {};
       for (const m of current) rows[m.id] = await db.loadListItems(m.id);
+
       setProfile(p);
       setLists(current);
       setRowsById(rows);
       setQuotes(qs);
+      setLeads(ls);
+      setPayments(pays);
+      setInventory(inv);
+      setMovements(movs);
+      setDispatches(disps);
+      setComplaints(comps);
+      setEmployees(emps);
+      setAttendance(atts);
       setReady(true);
     })();
   }, []);
@@ -85,12 +162,95 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [lists, rowsById],
   );
 
+  const adjustInventory = useCallback(
+    async (itemId: string, delta: number, type: MovementType, referenceId: string, note: string) => {
+      const target = inventory.find((x) => x.id === itemId);
+      if (!target || delta === 0) return;
+      const now = new Date().toISOString();
+      const updated = applyInventoryDelta(target, delta, now);
+      const movement: InventoryMovement = {
+        id: uid(),
+        itemId: target.id,
+        cat: target.cat,
+        type,
+        delta,
+        referenceId,
+        note,
+        createdAt: now,
+      };
+      await Promise.all([db.saveInventoryItem(updated), db.saveMovement(movement)]);
+      setInventory((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setMovements((prev) => [movement, ...prev]);
+    },
+    [inventory],
+  );
+
+  const deductLinesFromInventory = useCallback(
+    async (lines: DispatchLine[], type: MovementType, referenceId: string, note: string) => {
+      if (!lines.length) return;
+      const now = new Date().toISOString();
+      const updatedMap = new Map<string, InventoryItem>();
+      const newMovements: InventoryMovement[] = [];
+
+      for (const line of lines) {
+        if (line.qty <= 0) continue;
+        const match =
+          (line.inventoryItemId ? inventory.find((i) => i.id === line.inventoryItemId) : undefined) ??
+          inventory.find((i) => catKey(i.cat) === catKey(line.cat));
+        if (!match) continue;
+        const current = updatedMap.get(match.id) ?? match;
+        const updated = applyInventoryDelta(current, -line.qty, now);
+        updatedMap.set(match.id, updated);
+        newMovements.push({
+          id: uid(),
+          itemId: match.id,
+          cat: match.cat,
+          type,
+          delta: -line.qty,
+          referenceId,
+          note,
+          createdAt: now,
+        });
+      }
+
+      if (!updatedMap.size) return;
+      await Promise.all([
+        ...Array.from(updatedMap.values()).map((it) => db.saveInventoryItem(it)),
+        ...newMovements.map((m) => db.saveMovement(m)),
+      ]);
+      setInventory((prev) => prev.map((it) => updatedMap.get(it.id) ?? it));
+      setMovements((prev) => [...newMovements, ...prev]);
+    },
+    [inventory],
+  );
+
+  const takeSeqNumber = async (
+    prefixKey: 'quotePrefix' | 'dispatchPrefix' | 'complaintPrefix',
+    nextKey: 'nextQuoteNo' | 'nextDispatchNo' | 'nextComplaintNo',
+    fallbackPrefix: string,
+  ): Promise<string> => {
+    const prefix = profile[prefixKey] ?? fallbackPrefix;
+    const n = profile[nextKey] ?? 1;
+    const updated: CompanyProfile = { ...profile, [nextKey]: n + 1 };
+    setProfile(updated);
+    await db.saveProfile(updated);
+    return `${prefix}${String(n).padStart(4, '0')}`;
+  };
+
   const value: AppState = {
     ready,
     profile,
     lists,
     index,
     quotes,
+    leads,
+    payments,
+    inventory,
+    movements,
+    dispatches,
+    complaints,
+    employees,
+    attendance,
     toast,
     saveProfile: async (p) => {
       setProfile(p);
@@ -122,18 +282,94 @@ export function AppProvider({ children }: { children: ReactNode }) {
     getListRows: (id) => rowsById[id] ?? [],
     upsertQuote: async (q) => {
       await db.saveQuote(q);
-      setQuotes((qs) => [q, ...qs.filter((x) => x.id !== q.id)].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      setQuotes((qs) => sortByCreatedDesc([q, ...qs.filter((x) => x.id !== q.id)]));
     },
     removeQuote: async (id) => {
       await db.deleteQuote(id);
       setQuotes((qs) => qs.filter((x) => x.id !== id));
     },
-    takeQuoteNumber: async () => {
-      const n = profile.nextQuoteNo;
-      const p = { ...profile, nextQuoteNo: n + 1 };
-      setProfile(p);
-      await db.saveProfile(p);
-      return `${profile.quotePrefix}${String(n).padStart(4, '0')}`;
+    takeQuoteNumber: () => takeSeqNumber('quotePrefix', 'nextQuoteNo', 'Q-'),
+    upsertLead: async (l) => {
+      await db.saveLead(l);
+      setLeads((prev) => sortByCreatedDesc([l, ...prev.filter((x) => x.id !== l.id)]));
+    },
+    removeLead: async (id) => {
+      await db.deleteLead(id);
+      setLeads((prev) => prev.filter((x) => x.id !== id));
+    },
+    upsertPayment: async (p) => {
+      await db.savePayment(p);
+      setPayments((prev) => sortByCreatedDesc([p, ...prev.filter((x) => x.id !== p.id)]));
+    },
+    removePayment: async (id) => {
+      await db.deletePayment(id);
+      setPayments((prev) => prev.filter((x) => x.id !== id));
+    },
+    upsertInventoryItem: async (item) => {
+      await db.saveInventoryItem(item);
+      setInventory((prev) =>
+        [item, ...prev.filter((x) => x.id !== item.id)].sort((a, b) => a.cat.localeCompare(b.cat)),
+      );
+    },
+    removeInventoryItem: async (id) => {
+      await db.deleteInventoryItem(id);
+      setInventory((prev) => prev.filter((x) => x.id !== id));
+    },
+    adjustInventory,
+    upsertDispatch: async (d) => {
+      const shouldDeduct =
+        !d.stockDeducted && (d.status === 'Dispatched' || d.status === 'In Transit' || d.status === 'Delivered');
+      const finalRecord = shouldDeduct ? { ...d, stockDeducted: true } : d;
+      await db.saveDispatch(finalRecord);
+      setDispatches((prev) => sortByCreatedDesc([finalRecord, ...prev.filter((x) => x.id !== finalRecord.id)]));
+      if (shouldDeduct) {
+        await deductLinesFromInventory(
+          finalRecord.items,
+          'Dispatch',
+          finalRecord.challanNo,
+          `Dispatched to ${finalRecord.customerName}`,
+        );
+      }
+    },
+    removeDispatch: async (id) => {
+      await db.deleteDispatch(id);
+      setDispatches((prev) => prev.filter((x) => x.id !== id));
+    },
+    takeDispatchNumber: () => takeSeqNumber('dispatchPrefix', 'nextDispatchNo', 'DC-'),
+    upsertComplaint: async (c) => {
+      const shouldDeduct = !c.sparesDeducted && c.sparesUsed.length > 0 && (c.status === 'Resolved' || c.status === 'Closed');
+      const finalRecord = shouldDeduct ? { ...c, sparesDeducted: true } : c;
+      await db.saveComplaint(finalRecord);
+      setComplaints((prev) => sortByCreatedDesc([finalRecord, ...prev.filter((x) => x.id !== finalRecord.id)]));
+      if (shouldDeduct) {
+        await deductLinesFromInventory(
+          finalRecord.sparesUsed,
+          'Complaint Spare',
+          finalRecord.ticketNo,
+          `Spare used for ${finalRecord.customerName}`,
+        );
+      }
+    },
+    removeComplaint: async (id) => {
+      await db.deleteComplaint(id);
+      setComplaints((prev) => prev.filter((x) => x.id !== id));
+    },
+    takeComplaintNumber: () => takeSeqNumber('complaintPrefix', 'nextComplaintNo', 'CMP-'),
+    upsertEmployee: async (e) => {
+      await db.saveEmployee(e);
+      setEmployees((prev) => sortByCreatedDesc([e, ...prev.filter((x) => x.id !== e.id)]));
+    },
+    removeEmployee: async (id) => {
+      await db.deleteEmployee(id);
+      setEmployees((prev) => prev.filter((x) => x.id !== id));
+    },
+    upsertAttendance: async (a) => {
+      await db.saveAttendance(a);
+      setAttendance((prev) => sortByCreatedDesc([a, ...prev.filter((x) => x.id !== a.id)]));
+    },
+    removeAttendance: async (id: string) => {
+      await db.deleteAttendance(id);
+      setAttendance((prev) => prev.filter((x) => x.id !== id));
     },
   };
 

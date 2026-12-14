@@ -48,6 +48,8 @@ export interface Party {
   gstin: string;
 }
 
+export type QuoteStatus = 'Draft' | 'Sent' | 'Revised' | 'Approved' | 'Rejected';
+
 export interface Quote {
   id: string;
   number: string;
@@ -58,6 +60,8 @@ export interface Quote {
   notes: string;
   createdAt: string;
   updatedAt: string;
+  leadId?: string;
+  status?: QuoteStatus;
 }
 
 export interface CompanyProfile {
@@ -72,10 +76,227 @@ export interface CompanyProfile {
   quotePrefix: string;
   nextQuoteNo: number;
   defaultGst: number;
+  planName?: string;
+  dispatchPrefix?: string;
+  nextDispatchNo?: number;
+  complaintPrefix?: string;
+  nextComplaintNo?: number;
 }
 
 export interface SearchHit {
   row: PriceRow;
   list: PriceListMeta;
   suffix: string; // extra characters typed after the base cat no.
+}
+
+/* ---------- HRMS & Staff ---------- */
+
+export type EmployeeRole = 'Admin' | 'Sales' | 'Site Engineer' | 'Dispatch' | 'Accounts' | 'Technician';
+
+export type AttendanceStatus = 'Available' | 'On Site' | 'On Leave';
+
+export type AttendanceMark = 'Present' | 'Absent' | 'On Site' | 'On Leave';
+
+export interface Employee {
+  id: string;
+  name: string;
+  mobile: string;
+  email: string;
+  role: EmployeeRole;
+  department: string;
+  attendanceStatus: AttendanceStatus;
+  active: boolean;
+  joinedDate: string; // YYYY-MM-DD
+  createdAt: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  employeeId: string;
+  date: string; // YYYY-MM-DD
+  status: AttendanceMark;
+  checkIn?: string; // HH:MM
+  checkOut?: string; // HH:MM
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ---------- Leads, Follow-Ups & Site Visits ---------- */
+
+export type LeadStatus =
+  | 'New'
+  | 'Contacted'
+  | 'Follow-Up Scheduled'
+  | 'Site Visit Scheduled'
+  | 'Quoted'
+  | 'Won'
+  | 'Lost';
+
+export type FollowUpOutcome =
+  | 'Pending'
+  | 'Interested'
+  | 'Site Visit Needed'
+  | 'Quote Requested'
+  | 'Rescheduled'
+  | 'Done'
+  | 'Lost';
+
+export interface FollowUpLog {
+  id: string;
+  date: string; // YYYY-MM-DD
+  action: 'Scheduled' | 'Rescheduled' | 'Completed';
+  outcome: FollowUpOutcome;
+  note: string;
+  byEmployeeId?: string;
+  createdAt: string;
+}
+
+export type SiteVisitStatus = 'Scheduled' | 'Completed' | 'Cancelled';
+
+export interface SiteVisit {
+  id: string;
+  scheduledDate: string; // YYYY-MM-DD
+  scheduledTime: string;
+  engineerId?: string;
+  address: string;
+  panelSpec: string;
+  loadRequirement: string;
+  notes: string;
+  status: SiteVisitStatus;
+  completedAt?: string;
+}
+
+export interface Lead {
+  id: string;
+  customerName: string;
+  mobile: string;
+  alternateMobile: string;
+  email: string;
+  address: string;
+  city: string;
+  district: string;
+  state: string;
+  pincode: string;
+  source: string;
+  requirementNotes: string;
+  assignedEmployeeId?: string;
+  nextFollowUpDate: string; // YYYY-MM-DD or ''
+  followUpLogs: FollowUpLog[];
+  siteVisits: SiteVisit[];
+  status: LeadStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ---------- Payments ---------- */
+
+export type PaymentMode = 'UPI' | 'NEFT/RTGS' | 'Cheque' | 'Cash';
+
+export type PaymentMilestone = 'Advance' | 'Before Dispatch' | 'On Delivery' | 'Final';
+
+export interface PaymentRecord {
+  id: string;
+  quoteId: string;
+  customerName: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  mode: PaymentMode;
+  reference: string;
+  milestone: PaymentMilestone;
+  notes: string;
+  receivedByEmployeeId?: string;
+  createdAt: string;
+}
+
+/* ---------- Inventory & Dispatch ---------- */
+
+export interface InventoryItem {
+  id: string;
+  cat: string;
+  name: string;
+  brand: string;
+  unit: string;
+  stockQty: number;
+  reservedQty: number;
+  reorderLevel: number;
+  unitPrice: number;
+  updatedAt: string;
+}
+
+export type MovementType = 'Inward' | 'Dispatch' | 'Complaint Spare' | 'Adjustment';
+
+export interface InventoryMovement {
+  id: string;
+  itemId: string;
+  cat: string;
+  type: MovementType;
+  delta: number;
+  referenceId: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface DispatchLine {
+  id: string;
+  inventoryItemId?: string;
+  cat: string;
+  desc: string;
+  qty: number;
+}
+
+export type DispatchStatus = 'Pending Packing' | 'Ready' | 'Dispatched' | 'In Transit' | 'Delivered';
+
+export interface DispatchRecord {
+  id: string;
+  challanNo: string;
+  quoteId: string;
+  customerName: string;
+  deliveryAddress: string;
+  items: DispatchLine[];
+  driverId?: string;
+  driverName: string;
+  driverMobile: string;
+  vehicleNo: string;
+  ewayBillNo: string;
+  ewayBillDate: string;
+  dispatchDate: string; // YYYY-MM-DD
+  status: DispatchStatus;
+  stockDeducted: boolean;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ---------- Complaints & Service ---------- */
+
+export type ComplaintPriority = 'Low' | 'Medium' | 'High' | 'Critical';
+
+export type ComplaintStatus =
+  | 'Open'
+  | 'Assigned'
+  | 'In Progress'
+  | 'Waiting for Spares'
+  | 'Resolved'
+  | 'Closed';
+
+export interface Complaint {
+  id: string;
+  ticketNo: string;
+  customerName: string;
+  mobile: string;
+  siteAddress: string;
+  quoteId?: string;
+  dispatchId?: string;
+  category: string;
+  priority: ComplaintPriority;
+  description: string;
+  assignedEmployeeId?: string;
+  status: ComplaintStatus;
+  sparesUsed: DispatchLine[];
+  sparesDeducted?: boolean;
+  resolutionNotes: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
 }

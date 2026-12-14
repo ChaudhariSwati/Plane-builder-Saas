@@ -1,45 +1,292 @@
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { Component, useMemo, useState, type ReactNode } from 'react';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from './AppContext';
+import { todayISO } from './lib/format';
+import { collectNotifications, searchWorkspace } from './lib/operations';
+import Complaints from './pages/Complaints';
+import Dispatch from './pages/Dispatch';
+import Hrms from './pages/Hrms';
+import Inventory from './pages/Inventory';
+import Leads from './pages/Leads';
+import Payments from './pages/Payments';
+import PriceLists from './pages/PriceLists';
 import QuoteEditor from './pages/QuoteEditor';
 import Quotes from './pages/Quotes';
-import PriceLists from './pages/PriceLists';
+import Reports from './pages/Reports';
 import Settings from './pages/Settings';
 
+class PageErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="card">
+          <h2>Something went wrong on this page</h2>
+          <p className="muted small">{this.state.error.message}</p>
+          <button type="button" className="btn small" onClick={() => this.setState({ error: null })}>
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
-  const { ready, index, profile } = useApp();
+  const { ready, index, profile, leads, quotes, payments, inventory, dispatches, complaints, employees } = useApp();
+  const nav = useNavigate();
+  const location = useLocation();
+
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [showNotifs, setShowNotifs] = useState(false);
+
+  const today = todayISO();
+
+  const searchHits = useMemo(
+    () => searchWorkspace(globalQuery, { leads, quotes, dispatches, complaints, employees }),
+    [globalQuery, leads, quotes, dispatches, complaints, employees],
+  );
+
+  const notifications = useMemo(
+    () => collectNotifications({ leads, quotes, payments, inventory, complaints }, today),
+    [leads, quotes, payments, inventory, complaints, today],
+  );
+
+  const activeAdmin = useMemo(
+    () => employees.find((e) => e.active && e.role === 'Admin') ?? employees.find((e) => e.active),
+    [employees],
+  );
+
+  const userName = activeAdmin?.name || profile.name || 'Workspace Admin';
+  const userRole = activeAdmin?.role || 'Admin';
+  const initials = userName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((s) => s[0]?.toUpperCase() ?? '')
+    .join('') || 'PB';
+
+  const openComplaintsCount = complaints.filter((c) => c.status !== 'Resolved' && c.status !== 'Closed').length;
+
+  const navLinkClass = ({ isActive }: { isActive: boolean }) => `sb-link${isActive ? ' active' : ''}`;
+  const closeMobile = () => setMobileOpen(false);
+
   return (
-    <div className="shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="logo-dot">Q</span>
-          <div>
-            <strong>QuoteDesk</strong>
-            <small>{profile.name || 'Electrical quotations'}</small>
+    <div className="crm-shell">
+      <div className={`sb-backdrop${mobileOpen ? ' open' : ''}`} onClick={closeMobile} />
+
+      <aside className={`sidebar${collapsed ? ' collapsed' : ''}${mobileOpen ? ' mobile-open' : ''}`}>
+        <div className="sb-brand">
+          <span className="logo-dot">P</span>
+          <div className="sb-brand-text">
+            <strong>Panel Builder</strong>
+            <small>{profile.name || 'QuoteDesk SaaS'}</small>
           </div>
         </div>
-        <nav className="nav">
-          <NavLink to="/new" className={({ isActive }) => (isActive ? 'active' : '')}>New Quote</NavLink>
-          <NavLink to="/quotes">Quotations</NavLink>
-          <NavLink to="/price-lists">Price Lists</NavLink>
-          <NavLink to="/settings">Settings</NavLink>
+
+        <nav className="sb-nav" aria-label="Main navigation">
+          <div className="sb-group-title">Sales &amp; Pre-Sales</div>
+          <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
+            <span className="sb-icon">◎</span>
+            <span className="sb-label">Leads</span>
+            {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
+          </NavLink>
+          <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
+            <span className="sb-icon">＋</span>
+            <span className="sb-label">New Quote</span>
+          </NavLink>
+          <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
+            <span className="sb-icon">▤</span>
+            <span className="sb-label">Quotations</span>
+            {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
+          </NavLink>
+
+          <div className="sb-group-title">Projects &amp; Execution</div>
+          <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
+            <span className="sb-icon">₹</span>
+            <span className="sb-label">Payments</span>
+          </NavLink>
+          <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
+            <span className="sb-icon">⛟</span>
+            <span className="sb-label">Dispatch</span>
+            {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
+          </NavLink>
+          <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
+            <span className="sb-icon">◫</span>
+            <span className="sb-label">Inventory</span>
+          </NavLink>
+          <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
+            <span className="sb-icon">⚑</span>
+            <span className="sb-label">Complaints</span>
+            {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
+          </NavLink>
+
+          <div className="sb-group-title">People &amp; Admin</div>
+          <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
+            <span className="sb-icon">👥</span>
+            <span className="sb-label">HRMS</span>
+          </NavLink>
+          <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
+            <span className="sb-icon">📊</span>
+            <span className="sb-label">Reports</span>
+          </NavLink>
+          <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
+            <span className="sb-icon">☰</span>
+            <span className="sb-label">Price Lists</span>
+          </NavLink>
+          <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
+            <span className="sb-icon">⚙</span>
+            <span className="sb-label">Settings</span>
+          </NavLink>
         </nav>
-        <span className="pill">{ready ? `${index.size.toLocaleString('en-IN')} items` : 'Loading…'}</span>
-      </header>
-      <main className="main">
-        {!ready ? (
-          <div className="card center muted">Loading price lists…</div>
-        ) : (
-          <Routes>
-            <Route path="/" element={<Navigate to="/new" replace />} />
-            <Route path="/new" element={<QuoteEditor key="new" />} />
-            <Route path="/quotes/:id" element={<QuoteEditor />} />
-            <Route path="/quotes" element={<Quotes />} />
-            <Route path="/price-lists" element={<PriceLists />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route path="*" element={<Navigate to="/new" replace />} />
-          </Routes>
-        )}
-      </main>
+
+        <div className="sb-footer">
+          <button
+            type="button"
+            className="sb-collapse-btn"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            <span className="sb-icon">{collapsed ? '»' : '«'}</span>
+            <span className="sb-label">Collapse</span>
+          </button>
+        </div>
+      </aside>
+
+      <div className="crm-body">
+        <header className="crm-topbar">
+          <button
+            type="button"
+            className="mob-menu-btn"
+            onClick={() => setMobileOpen((o) => !o)}
+            aria-label="Open menu"
+          >
+            ☰
+          </button>
+
+          <div className="global-search">
+            <input
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+              placeholder="Search leads, quotes, mobile, city, challan..."
+              aria-label="Global search"
+            />
+            {globalQuery.trim() && (
+              <div className="global-search-pop">
+                {searchHits.length === 0 ? (
+                  <div className="small muted" style={{ padding: 10 }}>No matching records found.</div>
+                ) : (
+                  searchHits.map((hit) => (
+                    <button
+                      key={`${hit.kind}-${hit.id}`}
+                      type="button"
+                      className="gs-item"
+                      onClick={() => {
+                        setGlobalQuery('');
+                        nav(hit.to);
+                      }}
+                    >
+                      <div>
+                        <div className="strong small">{hit.title}</div>
+                        <div className="desc">{hit.subtitle}</div>
+                      </div>
+                      <span className="gs-kind">{hit.kind}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="topbar-right">
+            <span className="pill">{ready ? `${index.size.toLocaleString('en-IN')} items` : 'Loading…'}</span>
+            <span className="plan-pill">{profile.planName || 'Pro plan'}</span>
+
+            <div className="notif-wrap">
+              <button
+                type="button"
+                className="notif-btn"
+                onClick={() => setShowNotifs((s) => !s)}
+                aria-label="Notifications"
+              >
+                🔔
+                {notifications.length > 0 && <span className="notif-dot">{notifications.length}</span>}
+              </button>
+              {showNotifs && (
+                <div className="notif-pop">
+                  <div className="small strong" style={{ padding: '4px 10px 8px', borderBottom: '1px solid var(--line)' }}>
+                    Action Alerts ({notifications.length})
+                  </div>
+                  {notifications.length === 0 ? (
+                    <div className="small muted" style={{ padding: 12 }}>You&apos;re all caught up.</div>
+                  ) : (
+                    notifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        className="notif-item"
+                        onClick={() => {
+                          setShowNotifs(false);
+                          nav(n.to);
+                        }}
+                      >
+                        <div className="strong small">{n.title}</div>
+                        <div className="desc">{n.detail}</div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="user-chip">
+              <div className="avatar">{initials}</div>
+              <div className="user-chip-text">
+                <strong>{userName}</strong>
+                <small>{userRole}</small>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="crm-main">
+          {!ready ? (
+            <div className="card center muted">Loading workspace &amp; price lists…</div>
+          ) : (
+            <PageErrorBoundary resetKey={location.pathname}>
+              <Routes>
+                <Route path="/" element={<Navigate to="/leads" replace />} />
+                <Route path="/leads" element={<Leads />} />
+                <Route path="/new" element={<QuoteEditor key="new" />} />
+                <Route path="/quotes/:id" element={<QuoteEditor />} />
+                <Route path="/quotes" element={<Quotes />} />
+                <Route path="/payments" element={<Payments />} />
+                <Route path="/dispatch" element={<Dispatch />} />
+                <Route path="/inventory" element={<Inventory />} />
+                <Route path="/complaints" element={<Complaints />} />
+                <Route path="/hrms" element={<Hrms />} />
+                <Route path="/reports" element={<Reports />} />
+                <Route path="/price-lists" element={<PriceLists />} />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="*" element={<Navigate to="/leads" replace />} />
+              </Routes>
+            </PageErrorBoundary>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
