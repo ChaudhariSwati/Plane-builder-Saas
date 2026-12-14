@@ -145,6 +145,7 @@ export default function Inventory() {
                 <tr>
                   <th>Cat No. / Item</th>
                   <th className="r">On Hand</th>
+                  <th className="r">Reserved</th>
                   <th className="r">Available</th>
                   <th className="r">Reorder</th>
                   <th className="r">Unit Cost</th>
@@ -163,6 +164,7 @@ export default function Inventory() {
                         <span className="tag">{item.brand}</span>
                       </td>
                       <td className="r nowrap">{item.stockQty} {item.unit}</td>
+                      <td className="r nowrap muted">{item.reservedQty} {item.unit}</td>
                       <td className="r nowrap strong">{availableStock(item)} {item.unit}</td>
                       <td className="r nowrap muted">{item.reorderLevel}</td>
                       <td className="r nowrap">{inr(item.unitPrice)}</td>

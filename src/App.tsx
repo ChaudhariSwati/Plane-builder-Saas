@@ -1,19 +1,21 @@
-import { Component, useMemo, useState, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useMemo, useState, type ReactNode } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from './AppContext';
 import { todayISO } from './lib/format';
 import { collectNotifications, searchWorkspace } from './lib/operations';
-import Complaints from './pages/Complaints';
-import Dispatch from './pages/Dispatch';
-import Hrms from './pages/Hrms';
-import Inventory from './pages/Inventory';
-import Leads from './pages/Leads';
-import Payments from './pages/Payments';
-import PriceLists from './pages/PriceLists';
-import QuoteEditor from './pages/QuoteEditor';
-import Quotes from './pages/Quotes';
-import Reports from './pages/Reports';
-import Settings from './pages/Settings';
+
+const Complaints = lazy(() => import('./pages/Complaints'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Dispatch = lazy(() => import('./pages/Dispatch'));
+const Hrms = lazy(() => import('./pages/Hrms'));
+const Inventory = lazy(() => import('./pages/Inventory'));
+const Leads = lazy(() => import('./pages/Leads'));
+const Payments = lazy(() => import('./pages/Payments'));
+const PriceLists = lazy(() => import('./pages/PriceLists'));
+const QuoteEditor = lazy(() => import('./pages/QuoteEditor'));
+const Quotes = lazy(() => import('./pages/Quotes'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Settings = lazy(() => import('./pages/Settings'));
 
 class PageErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
@@ -98,6 +100,11 @@ export default function App() {
         </div>
 
         <nav className="sb-nav" aria-label="Main navigation">
+          <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title="Dashboard">
+            <span className="sb-icon">⌂</span>
+            <span className="sb-label">Dashboard</span>
+          </NavLink>
+
           <div className="sb-group-title">Sales &amp; Pre-Sales</div>
           <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
             <span className="sb-icon">◎</span>
@@ -267,22 +274,25 @@ export default function App() {
             <div className="card center muted">Loading workspace &amp; price lists…</div>
           ) : (
             <PageErrorBoundary resetKey={location.pathname}>
-              <Routes>
-                <Route path="/" element={<Navigate to="/leads" replace />} />
-                <Route path="/leads" element={<Leads />} />
-                <Route path="/new" element={<QuoteEditor key="new" />} />
-                <Route path="/quotes/:id" element={<QuoteEditor />} />
-                <Route path="/quotes" element={<Quotes />} />
-                <Route path="/payments" element={<Payments />} />
-                <Route path="/dispatch" element={<Dispatch />} />
-                <Route path="/inventory" element={<Inventory />} />
-                <Route path="/complaints" element={<Complaints />} />
-                <Route path="/hrms" element={<Hrms />} />
-                <Route path="/reports" element={<Reports />} />
-                <Route path="/price-lists" element={<PriceLists />} />
-                <Route path="/settings" element={<Settings />} />
-                <Route path="*" element={<Navigate to="/leads" replace />} />
-              </Routes>
+              <Suspense fallback={<div className="card center muted">Loading page…</div>}>
+                <Routes>
+                  <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/leads" element={<Leads />} />
+                  <Route path="/new" element={<QuoteEditor key="new" />} />
+                  <Route path="/quotes/:id" element={<QuoteEditor />} />
+                  <Route path="/quotes" element={<Quotes />} />
+                  <Route path="/payments" element={<Payments />} />
+                  <Route path="/dispatch" element={<Dispatch />} />
+                  <Route path="/inventory" element={<Inventory />} />
+                  <Route path="/complaints" element={<Complaints />} />
+                  <Route path="/hrms" element={<Hrms />} />
+                  <Route path="/reports" element={<Reports />} />
+                  <Route path="/price-lists" element={<PriceLists />} />
+                  <Route path="/settings" element={<Settings />} />
+                  <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                </Routes>
+              </Suspense>
             </PageErrorBoundary>
           )}
         </main>

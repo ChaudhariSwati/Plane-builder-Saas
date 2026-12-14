@@ -7,8 +7,6 @@ import AccessoryPanel from '../components/AccessoryPanel';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
 import { buildPartyFromLead } from '../lib/operations';
 import { lineTotals, quoteTotals } from '../lib/pricing';
-import { downloadQuotePdf } from '../lib/pdf';
-import { exportQuoteExcel } from '../lib/excel';
 import { loadDraft, saveDraft } from '../services/storage';
 import type { Quote, QuoteItem, QuoteStatus, SearchHit } from '../types';
 
@@ -126,7 +124,7 @@ export default function QuoteEditor() {
   async function onPdf() {
     if (!q!.items.length) return toast('Add at least one item first');
     if (!profile.name) toast('Tip: add your company name in Settings');
-    const saved = await save();
+    const [saved, { downloadQuotePdf }] = await Promise.all([save(), import('../lib/pdf')]);
     downloadQuotePdf(saved, profile);
   }
 
@@ -277,7 +275,11 @@ export default function QuoteEditor() {
           <button className="btn primary big" onClick={onPdf}>Download PDF</button>
           <button className="btn" onClick={async () => { if (!q.items.length) return toast('Add at least one item first'); await save(); toast('Quotation saved'); }}>Save</button>
           <button className="btn" onClick={onWhatsApp}>Copy for WhatsApp</button>
-          <button className="btn" onClick={() => q.items.length ? exportQuoteExcel(q) : toast('Add at least one item first')}>Excel</button>
+          <button className="btn" onClick={async () => {
+            if (!q.items.length) return toast('Add at least one item first');
+            const { exportQuoteExcel } = await import('../lib/excel');
+            exportQuoteExcel(q);
+          }}>Excel</button>
           {!isSaved && q.items.length > 0 && (
             <button className="btn ghost" onClick={() => setQ(blankQuote(profile.defaultGst))}>Clear</button>
           )}

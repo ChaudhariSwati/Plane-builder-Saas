@@ -10,10 +10,12 @@ import {
   isLowStock,
   markFollowUpDone,
   quotePaymentSummary,
+  reconcileQuoteStockReservation,
   remainingQuoteItemsToDispatch,
   rescheduleFollowUp,
   searchWorkspace,
 } from '../src/lib/operations.ts';
+import { validateBackupPayload } from '../src/services/storage.ts';
 
 const sampleQuote = {
   id: 'q1',
@@ -238,4 +240,84 @@ test('global search, notifications, and reports aggregate across modules', () =>
   assert.equal(summary.lowStockCount, 1);
   assert.equal(summary.openComplaints, 1);
   assert.equal(summary.activeEmployees, 1);
+});
+
+test('validateBackupPayload rejects malformed JSON backups and accepts valid IndexedDB snapshots', () => {
+  assert.equal(validateBackupPayload(null).ok, false);
+  assert.equal(validateBackupPayload({ dbName: 'other', version: 1, stores: {} }).ok, false);
+  assert.equal(validateBackupPayload({ dbName: 'quotedesk', version: 1, stores: { unknown: [] } }).ok, false);
+  assert.equal(
+    validateBackupPayload({ dbName: 'quotedesk', version: 1, stores: { quotes: [{ key: 'q1', value: {} }] } }).ok,
+    false,
+  );
+
+  const valid = validateBackupPayload({
+    dbName: 'quotedesk',
+    version: 1,
+    exportedAt: '2026-12-14T00:00:00Z',
+    stores: {
+      kv: [{ key: 'profile', value: { name: 'Panel Co' } }],
+      quotes: [{ key: 'q1', value: sampleQuote }],
+    },
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) assert.equal(valid.recordCount, 2);
+});
+
+test('reconcileQuoteStockReservation reserves on Approved and releases on partial dispatch or Rejection', () => {
+  const inv = [
+    {
+      id: 'inv1',
+      cat: 'DN1-100D',
+      name: 'MCCB 100A 4P',
+      brand: 'L&T',
+      unit: 'Nos',
+      stockQty: 10,
+      reservedQty: 0,
+      reorderLevel: 2,
+      unitPrice: 5000,
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+  ];
+
+  // 1. Reserve 2 units when Approved
+  const r1 = reconcileQuoteStockReservation(sampleQuote, undefined, [], inv, '2026-12-14T00:00:00Z');
+  assert.deepEqual(r1.nextReservedByCat, { 'DN1-100D': 2 });
+  assert.equal(r1.updatedInventory[0].reservedQty, 2);
+  assert.equal(availableStock(r1.updatedInventory[0]), 8);
+
+  // 2. Partial dispatch of 1 unit releases 1 unit of reservation
+  const partialDispatch = [
+    {
+      id: 'd1',
+      challanNo: 'DC-0001',
+      quoteId: 'q1',
+      customerName: 'Sharma Electricals',
+      deliveryAddress: 'Lucknow',
+      items: [{ id: 'dl1', inventoryItemId: 'inv1', cat: 'DN1-100D', desc: 'MCCB 100A 4P', qty: 1 }],
+      driverName: 'Ramesh',
+      driverMobile: '9000011111',
+      vehicleNo: 'UP32AB1234',
+      ewayBillNo: '',
+      ewayBillDate: '',
+      dispatchDate: '2026-12-14',
+      status: 'Dispatched',
+      stockDeducted: true,
+      notes: '',
+      createdAt: '2026-12-14T00:00:00Z',
+      updatedAt: '2026-12-14T00:00:00Z',
+    },
+  ];
+  const invAfterDeduct = [{ ...r1.updatedInventory[0], stockQty: 9 }];
+  const r2 = reconcileQuoteStockReservation(sampleQuote, r1.nextReservedByCat, partialDispatch, invAfterDeduct);
+  assert.deepEqual(r2.nextReservedByCat, { 'DN1-100D': 1 });
+  assert.equal(r2.updatedInventory[0].reservedQty, 1);
+  assert.equal(availableStock(r2.updatedInventory[0]), 8);
+
+  // 3. Rejecting the quote releases the remaining 1 reserved unit
+  const rejectedQuote = { ...sampleQuote, status: 'Rejected' };
+  const r3 = reconcileQuoteStockReservation(rejectedQuote, r2.nextReservedByCat, partialDispatch, r2.updatedInventory);
+  assert.deepEqual(r3.nextReservedByCat, {});
+  assert.equal(r3.updatedInventory[0].reservedQty, 0);
+  assert.equal(availableStock(r3.updatedInventory[0]), 9);
 });

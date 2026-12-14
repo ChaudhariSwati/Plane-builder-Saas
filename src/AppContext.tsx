@@ -18,7 +18,7 @@ import type {
 import * as db from './services/storage';
 import { PriceIndex } from './lib/pricing';
 import { catKey, uid } from './lib/format';
-import { applyInventoryDelta } from './lib/operations';
+import { applyInventoryDelta, reconcileQuoteStockReservation } from './lib/operations';
 
 interface Manifest {
   lists: { id: string; brand: string; name: string; effectiveDate: string; file: string; defaultDiscount: number; version?: number }[];
@@ -63,6 +63,7 @@ interface AppState {
   removeEmployee: (id: string) => Promise<void>;
   upsertAttendance: (a: AttendanceRecord) => Promise<void>;
   removeAttendance: (id: string) => Promise<void>;
+  reloadWorkspace: () => Promise<void>;
   toast: (msg: string) => void;
 }
 
@@ -99,63 +100,65 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.setTimeout(() => setToastMsg((m) => (m === msg ? '' : m)), 2800);
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      const [p, metas, qs, ls, pays, inv, movs, disps, comps, emps, atts] = await Promise.all([
-        db.loadProfile(),
-        db.loadListMetas(),
-        db.loadQuotes(),
-        db.loadLeads(),
-        db.loadPayments(),
-        db.loadInventory(),
-        db.loadMovements(),
-        db.loadDispatches(),
-        db.loadComplaints(),
-        db.loadEmployees(),
-        db.loadAttendance(),
-      ]);
+  const loadAll = useCallback(async () => {
+    const [p, metas, qs, ls, pays, inv, movs, disps, comps, emps, atts] = await Promise.all([
+      db.loadProfile(),
+      db.loadListMetas(),
+      db.loadQuotes(),
+      db.loadLeads(),
+      db.loadPayments(),
+      db.loadInventory(),
+      db.loadMovements(),
+      db.loadDispatches(),
+      db.loadComplaints(),
+      db.loadEmployees(),
+      db.loadAttendance(),
+    ]);
 
-      let current = metas;
-      // Install any built-in price list shipped in /public/pricelists that this browser does not have yet.
-      try {
-        const man: Manifest = await (await fetch('/pricelists/manifest.json')).json();
-        for (const b of man.lists) {
-          const have = current.find((m) => m.id === b.id);
-          if (have && (have.version ?? 1) >= (b.version ?? 1)) continue;
-          const data: { items: PriceRow[] } = await (await fetch('/pricelists/' + b.file)).json();
-          await db.saveListItems(b.id, data.items);
-          const meta: PriceListMeta = {
-            ...b,
-            itemCount: data.items.length,
-            enabled: have?.enabled ?? true,
-            defaultDiscount: have?.defaultDiscount ?? b.defaultDiscount,
-            source: 'builtin',
-          };
-          current = have ? current.map((m) => (m.id === b.id ? meta : m)) : [...current, meta];
-        }
-        await db.saveListMetas(current);
-      } catch (e) {
-        console.error('Could not load built-in price lists', e);
+    let current = metas;
+    // Install any built-in price list shipped in /public/pricelists that this browser does not have yet.
+    try {
+      const man: Manifest = await (await fetch('/pricelists/manifest.json')).json();
+      for (const b of man.lists) {
+        const have = current.find((m) => m.id === b.id);
+        if (have && (have.version ?? 1) >= (b.version ?? 1)) continue;
+        const data: { items: PriceRow[] } = await (await fetch('/pricelists/' + b.file)).json();
+        await db.saveListItems(b.id, data.items);
+        const meta: PriceListMeta = {
+          ...b,
+          itemCount: data.items.length,
+          enabled: have?.enabled ?? true,
+          defaultDiscount: have?.defaultDiscount ?? b.defaultDiscount,
+          source: 'builtin',
+        };
+        current = have ? current.map((m) => (m.id === b.id ? meta : m)) : [...current, meta];
       }
+      await db.saveListMetas(current);
+    } catch (e) {
+      console.error('Could not load built-in price lists', e);
+    }
 
-      const rows: Record<string, PriceRow[]> = {};
-      for (const m of current) rows[m.id] = await db.loadListItems(m.id);
+    const rows: Record<string, PriceRow[]> = {};
+    for (const m of current) rows[m.id] = await db.loadListItems(m.id);
 
-      setProfile(p);
-      setLists(current);
-      setRowsById(rows);
-      setQuotes(qs);
-      setLeads(ls);
-      setPayments(pays);
-      setInventory(inv);
-      setMovements(movs);
-      setDispatches(disps);
-      setComplaints(comps);
-      setEmployees(emps);
-      setAttendance(atts);
-      setReady(true);
-    })();
+    setProfile(p);
+    setLists(current);
+    setRowsById(rows);
+    setQuotes(qs);
+    setLeads(ls);
+    setPayments(pays);
+    setInventory(inv);
+    setMovements(movs);
+    setDispatches(disps);
+    setComplaints(comps);
+    setEmployees(emps);
+    setAttendance(atts);
+    setReady(true);
   }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
 
   const index = useMemo(
     () => new PriceIndex(lists.map((meta) => ({ meta, rows: rowsById[meta.id] ?? [] }))),
@@ -186,8 +189,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const deductLinesFromInventory = useCallback(
-    async (lines: DispatchLine[], type: MovementType, referenceId: string, note: string) => {
-      if (!lines.length) return;
+    async (lines: DispatchLine[], type: MovementType, referenceId: string, note: string): Promise<InventoryItem[]> => {
+      if (!lines.length) return inventory;
       const now = new Date().toISOString();
       const updatedMap = new Map<string, InventoryItem>();
       const newMovements: InventoryMovement[] = [];
@@ -213,13 +216,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
 
-      if (!updatedMap.size) return;
+      if (!updatedMap.size) return inventory;
       await Promise.all([
         ...Array.from(updatedMap.values()).map((it) => db.saveInventoryItem(it)),
         ...newMovements.map((m) => db.saveMovement(m)),
       ]);
-      setInventory((prev) => prev.map((it) => updatedMap.get(it.id) ?? it));
+      const nextInventory = inventory.map((it) => updatedMap.get(it.id) ?? it);
+      setInventory(nextInventory);
       setMovements((prev) => [...newMovements, ...prev]);
+      return nextInventory;
     },
     [inventory],
   );
@@ -281,11 +286,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     getListRows: (id) => rowsById[id] ?? [],
     upsertQuote: async (q) => {
-      await db.saveQuote(q);
-      setQuotes((qs) => sortByCreatedDesc([q, ...qs.filter((x) => x.id !== q.id)]));
+      const prevQuote = quotes.find((x) => x.id === q.id);
+      const { updatedInventory, nextReservedByCat } = reconcileQuoteStockReservation(
+        q,
+        prevQuote?.reservedByCat,
+        dispatches,
+        inventory,
+      );
+      const savedQuote: Quote = {
+        ...q,
+        reservedByCat: Object.keys(nextReservedByCat).length ? nextReservedByCat : undefined,
+      };
+      await Promise.all([
+        db.saveQuote(savedQuote),
+        ...updatedInventory.map((it) => db.saveInventoryItem(it)),
+      ]);
+      if (updatedInventory.length) {
+        const byId = new Map(updatedInventory.map((it) => [it.id, it]));
+        setInventory((prev) => prev.map((it) => byId.get(it.id) ?? it));
+      }
+      setQuotes((qs) => sortByCreatedDesc([savedQuote, ...qs.filter((x) => x.id !== savedQuote.id)]));
     },
     removeQuote: async (id) => {
-      await db.deleteQuote(id);
+      const prevQuote = quotes.find((x) => x.id === id);
+      const { updatedInventory } = reconcileQuoteStockReservation(
+        null,
+        prevQuote?.reservedByCat,
+        dispatches,
+        inventory,
+      );
+      await Promise.all([
+        db.deleteQuote(id),
+        ...updatedInventory.map((it) => db.saveInventoryItem(it)),
+      ]);
+      if (updatedInventory.length) {
+        const byId = new Map(updatedInventory.map((it) => [it.id, it]));
+        setInventory((prev) => prev.map((it) => byId.get(it.id) ?? it));
+      }
       setQuotes((qs) => qs.filter((x) => x.id !== id));
     },
     takeQuoteNumber: () => takeSeqNumber('quotePrefix', 'nextQuoteNo', 'Q-'),
@@ -320,15 +357,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const shouldDeduct =
         !d.stockDeducted && (d.status === 'Dispatched' || d.status === 'In Transit' || d.status === 'Delivered');
       const finalRecord = shouldDeduct ? { ...d, stockDeducted: true } : d;
+      const nextDispatches = sortByCreatedDesc([finalRecord, ...dispatches.filter((x) => x.id !== finalRecord.id)]);
       await db.saveDispatch(finalRecord);
-      setDispatches((prev) => sortByCreatedDesc([finalRecord, ...prev.filter((x) => x.id !== finalRecord.id)]));
+      setDispatches(nextDispatches);
       if (shouldDeduct) {
-        await deductLinesFromInventory(
+        const nextInventory = await deductLinesFromInventory(
           finalRecord.items,
           'Dispatch',
           finalRecord.challanNo,
           `Dispatched to ${finalRecord.customerName}`,
         );
+        const linkedQuote = finalRecord.quoteId ? quotes.find((q) => q.id === finalRecord.quoteId) : undefined;
+        if (linkedQuote) {
+          const { updatedInventory, nextReservedByCat } = reconcileQuoteStockReservation(
+            linkedQuote,
+            linkedQuote.reservedByCat,
+            nextDispatches,
+            nextInventory,
+          );
+          const updatedQuote: Quote = {
+            ...linkedQuote,
+            reservedByCat: Object.keys(nextReservedByCat).length ? nextReservedByCat : undefined,
+          };
+          await Promise.all([
+            db.saveQuote(updatedQuote),
+            ...updatedInventory.map((it) => db.saveInventoryItem(it)),
+          ]);
+          if (updatedInventory.length) {
+            const byId = new Map(updatedInventory.map((it) => [it.id, it]));
+            setInventory((prev) => prev.map((it) => byId.get(it.id) ?? it));
+          }
+          setQuotes((qs) => sortByCreatedDesc([updatedQuote, ...qs.filter((x) => x.id !== updatedQuote.id)]));
+        }
       }
     },
     removeDispatch: async (id) => {
@@ -371,6 +431,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await db.deleteAttendance(id);
       setAttendance((prev) => prev.filter((x) => x.id !== id));
     },
+    reloadWorkspace: loadAll,
   };
 
   return (

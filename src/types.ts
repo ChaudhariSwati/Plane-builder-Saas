@@ -62,6 +62,7 @@ export interface Quote {
   updatedAt: string;
   leadId?: string;
   status?: QuoteStatus;
+  reservedByCat?: Record<string, number>;
 }
 
 export interface CompanyProfile {

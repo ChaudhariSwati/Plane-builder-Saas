@@ -4,7 +4,6 @@ import { useApp } from '../AppContext';
 import { inr, showDate, todayISO, uid } from '../lib/format';
 import { quotePaymentSummary } from '../lib/operations';
 import { quoteTotals } from '../lib/pricing';
-import { downloadQuotePdf } from '../lib/pdf';
 
 const STATUS_BADGE: Record<string, string> = {
   Draft: 'gray',
@@ -82,7 +81,10 @@ export default function Quotes() {
                       <td className="r">{q.items.length}</td>
                       <td className="r nowrap strong">{inr(quoteTotals(q).grand)}</td>
                       <td className="row-actions">
-                        <button className="btn small" onClick={() => downloadQuotePdf(q, profile)}>PDF</button>
+                        <button className="btn small" onClick={async () => {
+                          const { downloadQuotePdf } = await import('../lib/pdf');
+                          downloadQuotePdf(q, profile);
+                        }}>PDF</button>
                         <button className="btn small" onClick={() => duplicate(q.id)}>Copy</button>
                         <button className="btn small danger" onClick={() => {
                           if (window.confirm(`Delete quotation ${q.number}? This cannot be undone.`)) removeQuote(q.id);

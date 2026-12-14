@@ -11,6 +11,7 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "resolveJsonModule": true,
+    "typeRoots": ["./node_modules/@types"],
     "noEmit": true
   },
   "include": ["src"]

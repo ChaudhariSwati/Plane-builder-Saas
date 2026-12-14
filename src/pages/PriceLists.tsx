@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useApp } from '../AppContext';
-import { readPriceFile, toPriceRows, exportPriceList, type SheetPreview } from '../lib/excel';
+import type { SheetPreview } from '../lib/excel';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
 
 export default function PriceLists() {
   const { lists, addList, updateList, removeList, getListRows, toast } = useApp();
+  const [excelMod, setExcelMod] = useState<typeof import('../lib/excel') | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<SheetPreview | null>(null);
   const [cols, setCols] = useState({ cat: 0, desc: 1, mrp: 2 });
@@ -22,11 +23,19 @@ export default function PriceLists() {
   const [importCols, setImportCols] = useState({ cat: 0, desc: 1, mrp: 2 });
   const [importBusy, setImportBusy] = useState(false);
 
+  const loadExcel = async () => {
+    if (excelMod) return excelMod;
+    const mod = await import('../lib/excel');
+    setExcelMod(mod);
+    return mod;
+  };
+
   async function pick(f: File | undefined) {
     if (!f) return;
     setBusy(true);
     try {
-      const p = await readPriceFile(f);
+      const mod = await loadExcel();
+      const p = await mod.readPriceFile(f);
       setFile(f);
       setPreview(p);
       setCols(p.guess);
@@ -38,7 +47,7 @@ export default function PriceLists() {
     }
   }
 
-  const rows = preview ? toPriceRows(preview, cols) : [];
+  const rows = preview && excelMod ? excelMod.toPriceRows(preview, cols) : [];
 
   async function save() {
     if (!brand.trim()) return toast('Enter the brand name');
@@ -69,7 +78,8 @@ export default function PriceLists() {
     if (!f) return;
     setImportBusy(true);
     try {
-      const p = await readPriceFile(f);
+      const mod = await loadExcel();
+      const p = await mod.readPriceFile(f);
       setImportFile(f);
       setImportPreview(p);
       setImportCols(p.guess);
@@ -80,7 +90,7 @@ export default function PriceLists() {
     }
   }
 
-  const importRows = importPreview ? toPriceRows(importPreview, importCols) : [];
+  const importRows = importPreview && excelMod ? excelMod.toPriceRows(importPreview, importCols) : [];
 
   async function saveImport() {
     if (!importingId) return;
@@ -130,7 +140,10 @@ export default function PriceLists() {
                     onChange={(e) => updateList(l.id, { defaultDiscount: num(e.target.value) })} aria-label={`Default discount ${l.brand}`} /></td>
                   <td><label className="switch"><input type="checkbox" checked={l.enabled} onChange={(e) => updateList(l.id, { enabled: e.target.checked })} /><span /></label></td>
                   <td className="row-actions">
-                    <button className="btn small" onClick={() => exportPriceList(`${l.brand} ${l.name}`, getListRows(l.id))}>Excel</button>
+                    <button className="btn small" onClick={async () => {
+                      const mod = await loadExcel();
+                      mod.exportPriceList(`${l.brand} ${l.name}`, getListRows(l.id));
+                    }}>Excel</button>
                     <button className="btn small" onClick={() => { setImportingId(l.id); setImportPreview(null); setImportFile(null); }}>Import</button>
                     <button className="btn small danger" onClick={() => {
                       if (window.confirm(`Remove ${l.brand} – ${l.name} from this computer? Built-in lists come back on the next reload.`)) removeList(l.id);

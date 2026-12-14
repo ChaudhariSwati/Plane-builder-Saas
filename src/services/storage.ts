@@ -157,3 +157,125 @@ export const deleteEmployee = (id: string) => del('employees', id);
 export const loadAttendance = () => loadSorted<AttendanceRecord>('attendance');
 export const saveAttendance = (a: AttendanceRecord) => put('attendance', a.id, a);
 export const deleteAttendance = (id: string) => del('attendance', id);
+
+/* ---------- full IndexedDB backup / restore ---------- */
+export interface BackupEntry {
+  key: string;
+  value: unknown;
+}
+
+export interface WorkspaceBackup {
+  dbName: 'quotedesk';
+  version: 1;
+  exportedAt: string;
+  stores: Partial<Record<StoreName, BackupEntry[]>>;
+}
+
+const ENTITY_STORES = new Set<StoreName>([
+  'quotes',
+  'leads',
+  'payments',
+  'inventory',
+  'movements',
+  'dispatches',
+  'complaints',
+  'employees',
+  'attendance',
+]);
+
+async function readStoreEntries(store: StoreName): Promise<BackupEntry[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(store, 'readonly');
+    const obj = t.objectStore(store);
+    const keysReq = obj.getAllKeys();
+    const valsReq = obj.getAll();
+    t.oncomplete = () => {
+      const keys = keysReq.result ?? [];
+      const vals = valsReq.result ?? [];
+      resolve(keys.map((k, i) => ({ key: String(k), value: vals[i] })));
+    };
+    t.onerror = () => reject(t.error);
+  });
+}
+
+/** Validates a parsed JSON backup object before overwriting IndexedDB. */
+export function validateBackupPayload(raw: unknown): { ok: true; backup: WorkspaceBackup; recordCount: number } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Backup file must be a JSON object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.dbName !== 'quotedesk' || obj.version !== 1) {
+    return { ok: false, error: 'Unrecognized backup format or version.' };
+  }
+  if (!obj.stores || typeof obj.stores !== 'object' || Array.isArray(obj.stores)) {
+    return { ok: false, error: 'Missing stores object in backup.' };
+  }
+  const storesObj = obj.stores as Record<string, unknown>;
+  const validStoreNames = new Set<string>(STORES);
+  let recordCount = 0;
+
+  for (const [storeName, entries] of Object.entries(storesObj)) {
+    if (!validStoreNames.has(storeName)) {
+      return { ok: false, error: `Unknown store "${storeName}" in backup.` };
+    }
+    if (!Array.isArray(entries)) {
+      return { ok: false, error: `Store "${storeName}" must be an array.` };
+    }
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { ok: false, error: `Invalid entry in store "${storeName}".` };
+      }
+      const { key, value } = entry as Record<string, unknown>;
+      if (typeof key !== 'string' || !key) {
+        return { ok: false, error: `Invalid key in store "${storeName}".` };
+      }
+      if (value === undefined) {
+        return { ok: false, error: `Missing value for key "${key}" in "${storeName}".` };
+      }
+      if (ENTITY_STORES.has(storeName as StoreName)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as { id?: unknown }).id !== 'string') {
+          return { ok: false, error: `Invalid record in "${storeName}" (missing string id).` };
+        }
+      }
+      recordCount += 1;
+    }
+  }
+
+  return { ok: true, backup: obj as unknown as WorkspaceBackup, recordCount };
+}
+
+/** Exports every IndexedDB object store as a single JSON-serializable backup object. */
+export async function exportAllStores(): Promise<WorkspaceBackup> {
+  const entriesList = await Promise.all(STORES.map(async (s) => [s, await readStoreEntries(s)] as const));
+  const stores: Partial<Record<StoreName, BackupEntry[]>> = {};
+  for (const [name, entries] of entriesList) stores[name] = entries;
+  return {
+    dbName: 'quotedesk',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    stores,
+  };
+}
+
+/** Atomically replaces IndexedDB stores after strict validation. */
+export async function importAllStores(raw: unknown): Promise<{ recordCount: number }> {
+  const checked = validateBackupPayload(raw);
+  if (!checked.ok) throw new Error(checked.error);
+
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction(STORES, 'readwrite');
+    for (const storeName of STORES) {
+      const obj = t.objectStore(storeName);
+      obj.clear();
+      const entries = checked.backup.stores[storeName] ?? [];
+      for (const { key, value } of entries) obj.put(value, key);
+    }
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error ?? new Error('Failed to import backup'));
+    t.onabort = () => reject(t.error ?? new Error('Backup import aborted'));
+  });
+
+  return { recordCount: checked.recordCount };
+}

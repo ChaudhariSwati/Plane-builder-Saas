@@ -1,13 +1,54 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../AppContext';
-import { num } from '../lib/format';
+import { num, todayISO } from '../lib/format';
+import { exportAllStores, importAllStores, validateBackupPayload } from '../services/storage';
 import type { CompanyProfile } from '../types';
 
 export default function Settings() {
-  const { profile, saveProfile, toast } = useApp();
+  const { profile, saveProfile, reloadWorkspace, toast } = useApp();
   const [p, setP] = useState<CompanyProfile>(profile);
+  const [busyBackup, setBusyBackup] = useState(false);
   useEffect(() => setP(profile), [profile]);
   const f = (k: keyof CompanyProfile) => (e: { target: { value: string } }) => setP({ ...p, [k]: e.target.value });
+
+  async function onExportBackup() {
+    setBusyBackup(true);
+    try {
+      const backup = await exportAllStores();
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `panel-builder-backup-${todayISO()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Backup JSON exported');
+    } catch {
+      toast('Could not export backup');
+    } finally {
+      setBusyBackup(false);
+    }
+  }
+
+  async function onImportBackup(file?: File) {
+    if (!file) return;
+    setBusyBackup(true);
+    try {
+      const parsed: unknown = JSON.parse(await file.text());
+      const checked = validateBackupPayload(parsed);
+      if (!checked.ok) return toast(`Invalid backup: ${checked.error}`);
+      if (!window.confirm(`Restore ${checked.recordCount} records from backup? This overwrites current browser data.`)) {
+        return;
+      }
+      const res = await importAllStores(parsed);
+      await reloadWorkspace();
+      toast(`Restored ${res.recordCount} records`);
+    } catch (err) {
+      toast(err instanceof Error ? `Restore failed: ${err.message}` : 'Invalid JSON backup file');
+    } finally {
+      setBusyBackup(false);
+    }
+  }
 
   function onLogo(file?: File) {
     if (!file) return;
@@ -55,6 +96,29 @@ export default function Settings() {
         </div>
         <div className="field"><label>Terms &amp; conditions (one per line)</label><textarea rows={5} value={p.terms} onChange={f('terms')} /></div>
         <div className="field"><label>Bank details (optional)</label><textarea rows={3} value={p.bankDetails} onChange={f('bankDetails')} placeholder={'Bank: \nA/c No: \nIFSC: '} /></div>
+      </div>
+      <div className="card">
+        <h2>Data Backup &amp; Restore (JSON)</h2>
+        <p className="muted small">Export all workspace data (quotes, leads, payments, inventory, dispatches, complaints, HRMS, price lists, and settings) or restore from a validated backup JSON.</p>
+        <div className="actions">
+          <button type="button" className="btn" disabled={busyBackup} onClick={onExportBackup}>
+            {busyBackup ? 'Working…' : 'Export Backup JSON'}
+          </button>
+          <label className="btn">
+            Import Backup JSON
+            <input
+              hidden
+              type="file"
+              accept=".json,application/json"
+              disabled={busyBackup}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void onImportBackup(file);
+              }}
+            />
+          </label>
+        </div>
       </div>
       <div className="actions sticky">
         <button className="btn primary big" onClick={async () => { await saveProfile(p); toast('Settings saved'); }}>Save settings</button>

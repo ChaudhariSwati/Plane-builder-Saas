@@ -53,6 +53,64 @@ export function applyInventoryDelta(item: InventoryItem, delta: number, nowISO =
   };
 }
 
+/**
+ * Reconciles inventory reservations for a quote when it is Approved, modified,
+ * dispatched, rejected, or deleted.
+ */
+export function reconcileQuoteStockReservation(
+  quote: Quote | null,
+  prevReservedByCat: Record<string, number> | undefined,
+  dispatches: DispatchRecord[],
+  inventory: InventoryItem[],
+  nowISO = new Date().toISOString(),
+): { updatedInventory: InventoryItem[]; nextReservedByCat: Record<string, number> } {
+  const prev = prevReservedByCat ?? {};
+  const next: Record<string, number> = {};
+  const invCats = new Set(inventory.map((i) => catKey(i.cat)));
+
+  if (quote && quote.status === 'Approved') {
+    const deductedByCat: Record<string, number> = {};
+    for (const d of dispatches) {
+      if (d.quoteId !== quote.id || !d.stockDeducted) continue;
+      for (const line of d.items) {
+        const k = catKey(line.cat);
+        if (k) deductedByCat[k] = (deductedByCat[k] ?? 0) + Math.max(0, line.qty);
+      }
+    }
+
+    const quotedByCat: Record<string, number> = {};
+    for (const item of quote.items) {
+      const k = catKey(item.cat);
+      if (k && invCats.has(k)) quotedByCat[k] = (quotedByCat[k] ?? 0) + Math.max(0, item.qty);
+    }
+
+    for (const [k, qty] of Object.entries(quotedByCat)) {
+      const remaining = round2(Math.max(0, qty - (deductedByCat[k] ?? 0)));
+      if (remaining > 0) next[k] = remaining;
+    }
+  }
+
+  const allCats = new Set([...Object.keys(prev), ...Object.keys(next)]);
+  const deltaByCat: Record<string, number> = {};
+  for (const k of allCats) {
+    const d = round2((next[k] ?? 0) - (prev[k] ?? 0));
+    if (d !== 0) deltaByCat[k] = d;
+  }
+
+  const updatedInventory: InventoryItem[] = [];
+  for (const item of inventory) {
+    const d = deltaByCat[catKey(item.cat)];
+    if (!d) continue;
+    updatedInventory.push({
+      ...item,
+      reservedQty: Math.max(0, round2(item.reservedQty + d)),
+      updatedAt: nowISO,
+    });
+  }
+
+  return { updatedInventory, nextReservedByCat: next };
+}
+
 export type FollowUpUrgency = 'overdue' | 'today' | 'upcoming' | 'none';
 
 /** Classifies a lead's next follow-up date relative to today (YYYY-MM-DD). */
