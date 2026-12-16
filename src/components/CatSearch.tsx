@@ -17,14 +17,18 @@ export default function CatSearch({ onAdd }: Props) {
   const [error, setError] = useState('');
   const catRef = useRef<HTMLInputElement>(null);
 
-  const suggestions = useMemo(() => index.suggest(text, 8), [index, text]);
+  const { hits: suggestions, isFuzzy } = useMemo(() => index.suggestDetails(text, 8), [index, text]);
   const exact = useMemo(() => index.find(text), [index, text]);
 
   function commit(hit?: SearchHit) {
-    const chosen = hit ?? exact[0] ?? (open ? suggestions[active] : undefined);
+    const chosen = hit ?? exact[0] ?? (open && !isFuzzy ? suggestions[active] : undefined);
     if (!text.trim()) return;
     if (!chosen) {
-      setError(`"${text.toUpperCase()}" is not in any active price list.`);
+      setError(
+        isFuzzy && suggestions.length
+          ? 'Closest matches shown — click an item from the list to add.'
+          : `"${text.toUpperCase()}" is not in any active price list.`,
+      );
       return;
     }
     onAdd(chosen, chosen === exact[0] ? text : chosen.row[0], Math.max(1, Number(qty) || 1));
@@ -65,7 +69,7 @@ export default function CatSearch({ onAdd }: Props) {
                 setActive((a) => Math.max(a - 1, 0));
               } else if (e.key === 'Enter') {
                 e.preventDefault();
-                commit(exact.length ? undefined : suggestions[active]);
+                commit();
               } else if (e.key === 'Escape') setOpen(false);
             }}
           />
@@ -80,6 +84,7 @@ export default function CatSearch({ onAdd }: Props) {
 
       {open && suggestions.length > 0 && (
         <ul className="suggest" role="listbox">
+          {isFuzzy && <li className="s-head" role="presentation">Closest matches</li>}
           {suggestions.map((h, i) => (
             <li
               key={h.list.id + h.row[0]}

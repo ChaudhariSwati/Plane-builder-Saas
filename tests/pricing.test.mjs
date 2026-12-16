@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PriceIndex, lineTotals, parseQuery, quoteTotals } from '../src/lib/pricing.ts';
+import { PriceIndex, editDistance, lineTotals, parseQuery, quoteTotals } from '../src/lib/pricing.ts';
 
 const ltMeta = {
   id: 'lt-test',
@@ -40,6 +40,11 @@ const index = new PriceIndex([
     meta: ltMeta,
     rows: [
       ['CS97009', '4 Pole Power Contactor 18A', 2220, { c: 'Contactor', a: 18, p: 4 }],
+      ['CS97009AUX', 'Auxiliary Relay Block 24V', 650, { c: 'Contactor' }],
+      ['OLR-18', 'Thermal Overload Relay 12-18A', 1450, { c: 'Overload relay', a: 18 }],
+      ['ISO-63', '63A 4P Modular Isolator Switch', 1100, { c: 'Isolator', a: 63, p: 4 }],
+      ['CO-63A', '63A 4P Changeover Switch', 3200, { c: 'Changeover', a: 63, p: 4 }],
+      ['CO-100A', '100A 4P Change Over Switch', 4800, { c: 'Changeover', a: 100, p: 4 }],
       ['DN1-100D', 'MCCB 100A 4P 36kA', 12000, { c: 'MCCB', a: 100, p: 4, k: 36, f: ['DN1'] }],
       ['DN1-SP4', '4P Spreader Link Kit DN1', 850, { c: 'MCCB Accessory', p: 4, f: ['DN1'], t: 'Spreader' }],
     ],
@@ -126,4 +131,108 @@ test('lineTotals and quoteTotals compute net rate, discount, GST, and grand tota
     gst: 441.72,
     grand: 2895.72,
   });
+});
+
+test('bug 1: contacter and isolater match via typo tolerance while respecting edit bounds and never fuzzing Cat Nos', () => {
+  assert.equal(editDistance('conatctor', 'contactor', 2), 1);
+
+  const contacter = index.searchDetails('contacter');
+  assert.equal(contacter.isFuzzy, true);
+  assert.ok(contacter.hits.some((h) => h.row[0] === 'CS97009'));
+
+  const isolater = index.searchDetails('isolater');
+  assert.equal(isolater.isFuzzy, true);
+  assert.ok(isolater.hits.some((h) => h.row[0] === 'ISO-63'));
+
+  // Under 4 chars: 0 edits allowed ("acx" must not fuzzy-match "acb" or "aux").
+  assert.equal(index.searchDetails('acx').hits.length, 0);
+
+  // 4-7 chars: max 1 edit ("rely" matches "relay", 2-edit "rlxyz" does not).
+  assert.equal(index.searchDetails('rely').isFuzzy, true);
+  assert.equal(index.searchDetails('rlxyz').hits.length, 0);
+
+  // Numbers / Cat Nos never fuzzy-match.
+  assert.equal(index.searchDetails('CS97008').hits.length, 0);
+  assert.equal(index.searchDetails('1SDA067424R9').hits.length, 0);
+});
+
+test('bug 2: inferred category word like relay boosts rank without hiding matching non-category items; dropdown stays strict', () => {
+  const relayHits = index.searchDetails('relay');
+  assert.equal(relayHits.isFuzzy, false);
+  const cats = relayHits.hits.map((h) => h.row[0]);
+  assert.ok(cats.includes('OLR-18'));
+  assert.ok(cats.includes('CS97009AUX'));
+  // Overload relay boosted above non-Overload-relay text match
+  assert.equal(cats[0], 'OLR-18');
+
+  // Strict dropdown category still excludes other categories
+  const strictOnly = index.searchDetails('relay', { category: 'Overload relay' });
+  assert.deepEqual(strictOnly.hits.map((h) => h.row[0]), ['OLR-18']);
+});
+
+test('bug 3: change over, changeover, change-over, plurals, and spaced units yield identical results and facets', () => {
+  const a = index.searchDetails('changeover').hits.map((h) => h.row[0]);
+  const b = index.searchDetails('change over').hits.map((h) => h.row[0]);
+  const c = index.searchDetails('change-over').hits.map((h) => h.row[0]);
+  assert.deepEqual(a, ['CO-63A', 'CO-100A']);
+  assert.deepEqual(b, a);
+  assert.deepEqual(c, a);
+
+  assert.deepEqual(
+    [...index.facets('change over', {}).amps.keys()].sort(),
+    [...index.facets('changeover', {}).amps.keys()].sort(),
+  );
+
+  // Plurals & units normalisation
+  const pluralUnit = index.search('contactors 18 amps');
+  assert.equal(pluralUnit[0].row[0], 'CS97009');
+});
+
+test('ranking: exact Cat No > prefix > whole word > word prefix > substring > fuzzy, and facets match search', () => {
+  const rankIdx = new PriceIndex([
+    {
+      meta: ltMeta,
+      rows: [
+        ['RELAY', 'Generic Switchgear Item', 100, {}],
+        ['RELAY-24', '24V Coil Unit', 200, {}],
+        ['X-1', 'Power Relay Module', 300, {}],
+        ['X-2', 'Relayboard Controller', 400, {}],
+        ['X-3', 'Subrelayx Accessory', 500, {}],
+        ['X-4', 'Relys Timing Block', 600, {}],
+      ],
+    },
+  ]);
+
+  const ranked = rankIdx.search('relay').map((h) => h.row[0]);
+  assert.deepEqual(ranked, ['RELAY', 'RELAY-24', 'X-1', 'X-2', 'X-3']);
+  assert.equal(rankIdx.facets('contacter', {}).category.get('Contactor'), undefined);
+  assert.equal(index.facets('contacter', {}).category.get('Contactor'), 3);
+  assert.equal(index.facets('relay', {}).category.get('Contactor'), 1);
+  assert.equal(index.facets('relay', {}).category.get('Overload relay'), 1);
+});
+
+test('performance: searchDetails and facets complete under 50 ms on 15,000 items', () => {
+  const bulkRows = [];
+  for (let i = 0; i < 15000; i++) {
+    bulkRows.push([
+      `CAT-${i}`,
+      `Modular Contactor Isolator Relay ${i % 100}A ${i % 2 ? '4P' : '3P'}`,
+      1000 + i,
+      { c: i % 3 === 0 ? 'Contactor' : 'Isolator', a: (i % 10) * 10 + 10, p: i % 2 ? 4 : 3 },
+    ]);
+  }
+  const bigIndex = new PriceIndex([{ meta: ltMeta, rows: bulkRows }]);
+  // Warm up V8 JIT then measure searchDetails + facets per keystroke
+  bigIndex.searchDetails('contacter 4p');
+  bigIndex.facets('contacter 4p', {});
+  const t0 = performance.now();
+  const res = bigIndex.searchDetails('contacter 4p');
+  const tSearch = performance.now() - t0;
+  const t1 = performance.now();
+  const fac = bigIndex.facets('contacter 4p', {});
+  const tFacets = performance.now() - t1;
+  assert.ok(res.hits.length > 0);
+  assert.ok(fac.category.size > 0);
+  assert.ok(tSearch < 50, `Expected search < 50 ms, got ${tSearch.toFixed(2)} ms`);
+  assert.ok(tFacets < 50, `Expected facets < 50 ms, got ${tFacets.toFixed(2)} ms`);
 });

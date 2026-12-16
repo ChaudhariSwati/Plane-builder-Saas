@@ -9,17 +9,39 @@ export interface SheetPreview {
   guess: { cat: number; desc: number; mrp: number };
 }
 
-/** Reads the first sheet of an Excel/CSV file and guesses which columns hold Cat No., Description and MRP. */
+/** Reads the best matching sheet of an Excel/CSV file and guesses which columns hold Cat No., Description and MRP. */
 export async function readPriceFile(file: File): Promise<SheetPreview> {
   const wb = XLSX.read(await file.arrayBuffer());
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  const aoa = (XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][]).filter((r) =>
-    r.some((c) => String(c).trim() !== ''),
-  );
-  let hi = aoa.findIndex((r) => r.some((c) => /cat|material|item\s*code|desc|mrp/i.test(String(c))));
-  if (hi < 0) hi = 0;
-  const width = Math.max(...aoa.slice(hi, hi + 50).map((r) => r.length));
-  const headers = Array.from({ length: width }, (_, i) => String(aoa[hi][i] ?? '').trim() || `Column ${i + 1}`);
+  const headerRe = /cat|material|item\s*code|part\s*no|order\s*code|sku|desc|mrp|list\s*price|rate/i;
+  let aoa: unknown[][] = [];
+  let hi = 0;
+
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName];
+    if (!ws) continue;
+    const rows = (XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as unknown[][]).filter((r) =>
+      r.some((c) => String(c).trim() !== ''),
+    );
+    if (!rows.length) continue;
+    const foundHeader = rows.findIndex((r) => r.some((c) => headerRe.test(String(c))));
+    if (!aoa.length) {
+      aoa = rows;
+      hi = foundHeader >= 0 ? foundHeader : 0;
+    }
+    if (foundHeader >= 0) {
+      aoa = rows;
+      hi = foundHeader;
+      break;
+    }
+  }
+
+  if (!aoa.length) {
+    return { headers: [], rows: [], guess: { cat: 0, desc: 1, mrp: 2 } };
+  }
+
+  const width = Math.max(1, ...aoa.slice(hi, hi + 50).map((r) => r.length));
+  const headerRow = aoa[hi] ?? [];
+  const headers = Array.from({ length: width }, (_, i) => String(headerRow[i] ?? '').trim() || `Column ${i + 1}`);
   const find = (res: RegExp[], d: number) => {
     for (const re of res) {
       const i = headers.findIndex((h) => re.test(h));
@@ -31,8 +53,8 @@ export async function readPriceFile(file: File): Promise<SheetPreview> {
     headers,
     rows: aoa.slice(hi + 1),
     guess: {
-      cat: find([/cat/i, /material/i, /code/i], 0),
-      desc: find([/desc/i, /item/i, /product/i], 1),
+      cat: find([/cat/i, /material/i, /part/i, /sku/i, /code/i], 0),
+      desc: find([/desc/i, /item/i, /product/i, /name/i], 1),
       mrp: find([/mrp/i, /list\s*price/i, /price/i, /rate/i], 2),
     },
   };
@@ -52,7 +74,8 @@ export function toPriceRows(p: SheetPreview, cols: { cat: number; desc: number; 
 }
 
 export function exportPriceList(name: string, rows: PriceRow[]) {
-  const ws = XLSX.utils.aoa_to_sheet([['Cat No.', 'Description', 'MRP'], ...rows]);
+  const cleanRows = rows.map(([cat, desc, mrp]) => [cat, desc, mrp]);
+  const ws = XLSX.utils.aoa_to_sheet([['Cat No.', 'Description', 'MRP'], ...cleanRows]);
   ws['!cols'] = [{ wch: 18 }, { wch: 70 }, { wch: 12 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Price List');

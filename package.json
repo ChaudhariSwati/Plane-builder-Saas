@@ -13,8 +13,12 @@
     "check": "npm run validate:pricelists && npm test && npm run typecheck && npm run build"
   },
   "dependencies": {
+    "@tansuasici/country-state-city": "^4.2.0",
+    "country-flag-icons": "^1.6.20",
+    "india-post-pincode": "^1.0.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
+    "libphonenumber-js": "^1.13.18",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router-dom": "6.26.2",

@@ -58,4 +58,20 @@ test('xlsx 0.20.3 reads price list workbook and maps Cat No., Description, and M
     ['CS97009', '4 Pole Power Contactor 18A', 2220],
     ['DN1-100D', 'MCCB 100A 4P', 12000],
   ]);
+
+  // Multi-sheet workbook where sheet 1 is a cover note and sheet 2 holds the price table
+  const cover = XLSX.utils.aoa_to_sheet([['Index'], ['Welcome']]);
+  const multi = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(multi, cover, 'Cover');
+  XLSX.utils.book_append_sheet(multi, ws, 'Items');
+  const multiBuf = XLSX.write(multi, { type: 'array', bookType: 'xlsx' });
+  const multiPreview = await readPriceFile({ arrayBuffer: async () => multiBuf });
+  assert.equal(toPriceRows(multiPreview, multiPreview.guess).length, 2);
+
+  // Empty sheet does not crash
+  const emptyWb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(emptyWb, XLSX.utils.aoa_to_sheet([]), 'Empty');
+  const emptyBuf = XLSX.write(emptyWb, { type: 'array', bookType: 'xlsx' });
+  const emptyPreview = await readPriceFile({ arrayBuffer: async () => emptyBuf });
+  assert.deepEqual(emptyPreview.headers, []);
 });

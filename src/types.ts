@@ -171,7 +171,10 @@ export interface SiteVisit {
 export interface Lead {
   id: string;
   customerName: string;
+  country?: string;
+  mobileCountry?: string;
   mobile: string;
+  alternateCountry?: string;
   alternateMobile: string;
   email: string;
   address: string;

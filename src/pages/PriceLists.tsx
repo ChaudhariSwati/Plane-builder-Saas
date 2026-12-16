@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useApp } from '../AppContext';
 import type { SheetPreview } from '../lib/excel';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
@@ -22,6 +22,8 @@ export default function PriceLists() {
   const [importPreview, setImportPreview] = useState<SheetPreview | null>(null);
   const [importCols, setImportCols] = useState({ cat: 0, desc: 1, mrp: 2 });
   const [importBusy, setImportBusy] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const importCardRef = useRef<HTMLDivElement>(null);
 
   const loadExcel = async () => {
     if (excelMod) return excelMod;
@@ -36,6 +38,7 @@ export default function PriceLists() {
     try {
       const mod = await loadExcel();
       const p = await mod.readPriceFile(f);
+      if (!p.headers.length) return toast('No rows found in that file.');
       setFile(f);
       setPreview(p);
       setCols(p.guess);
@@ -74,12 +77,23 @@ export default function PriceLists() {
     setReplaceId('');
   }
 
+  function startRowImport(listId: string) {
+    setImportingId(listId);
+    setImportPreview(null);
+    setImportFile(null);
+    window.requestAnimationFrame(() => {
+      importCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    importInputRef.current?.click();
+  }
+
   async function pickImport(f: File | undefined) {
     if (!f) return;
     setImportBusy(true);
     try {
       const mod = await loadExcel();
       const p = await mod.readPriceFile(f);
+      if (!p.headers.length) return toast('No rows found in that file.');
       setImportFile(f);
       setImportPreview(p);
       setImportCols(p.guess);
@@ -113,6 +127,7 @@ export default function PriceLists() {
   }
 
   const sample = preview?.rows.slice(0, 5) ?? [];
+  const importingList = importingId ? lists.find((l) => l.id === importingId) : undefined;
 
   return (
     <div>
@@ -122,6 +137,73 @@ export default function PriceLists() {
           <p className="muted">Add a price list for every brand you sell. Quotes search all active lists together.</p>
         </div>
       </div>
+
+      <input
+        ref={importInputRef}
+        hidden
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          e.target.value = '';
+          void pickImport(picked);
+        }}
+      />
+
+      {importingList && (
+        <div className="card" ref={importCardRef}>
+          <div className="page-head" style={{ marginBottom: 8 }}>
+            <div>
+              <h2 style={{ margin: 0 }}>Import into {importingList.brand}</h2>
+              <p className="muted small">Upload an Excel/CSV file to replace the rows in {importingList.name}. Cat No., Description and MRP columns are matched automatically.</p>
+            </div>
+            <button className="btn small ghost" onClick={() => { setImportingId(null); setImportPreview(null); setImportFile(null); }}>Cancel</button>
+          </div>
+          <label className="drop">
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                e.target.value = '';
+                void pickImport(picked);
+              }}
+            />
+            <strong>{importBusy ? 'Reading…' : importFile ? importFile.name : 'Choose Excel file'}</strong>
+            <span>.xlsx, .xls or .csv</span>
+          </label>
+
+          {importPreview && (
+            <>
+              <div className="grid">
+                {(['cat', 'desc', 'mrp'] as const).map((k) => (
+                  <div className="field" key={k}>
+                    <label>{k === 'cat' ? 'Cat No. column' : k === 'desc' ? 'Description column' : 'MRP column'}</label>
+                    <select value={importCols[k]} onChange={(e) => setImportCols({ ...importCols, [k]: Number(e.target.value) })}>
+                      {importPreview.headers.map((h, i) => <option key={i} value={i}>{String.fromCharCode(65 + (i % 26))}: {h}</option>)}
+                    </select>
+                  </div>
+                ))}
+              </div>
+              <p className="small"><strong>{importRows.length.toLocaleString('en-IN')}</strong> valid items found (rows without a Cat No. or MRP are skipped). Preview:</p>
+              <div className="table-wrap">
+                <table className="items">
+                  <thead><tr><th>Cat No.</th><th>Description</th><th className="r">MRP</th></tr></thead>
+                  <tbody>
+                    {importPreview.rows.slice(0, 5).map((r, i) => (
+                      <tr key={i}><td className="cat">{String(r[importCols.cat] ?? '')}</td><td>{String(r[importCols.desc] ?? '')}</td><td className="r">{inr(num(r[importCols.mrp]))}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="actions">
+                <button className="btn primary" onClick={saveImport}>Import into price list</button>
+                <button className="btn ghost" onClick={() => { setImportingId(null); setImportPreview(null); setImportFile(null); }}>Cancel</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="card">
         <div className="table-wrap">
@@ -144,7 +226,7 @@ export default function PriceLists() {
                       const mod = await loadExcel();
                       mod.exportPriceList(`${l.brand} ${l.name}`, getListRows(l.id));
                     }}>Excel</button>
-                    <button className="btn small" onClick={() => { setImportingId(l.id); setImportPreview(null); setImportFile(null); }}>Import</button>
+                    <button className="btn small" onClick={() => startRowImport(l.id)}>Import</button>
                     <button className="btn small danger" onClick={() => {
                       if (window.confirm(`Remove ${l.brand} – ${l.name} from this computer? Built-in lists come back on the next reload.`)) removeList(l.id);
                     }}>Remove</button>
@@ -160,7 +242,15 @@ export default function PriceLists() {
         <h2>Add a brand price list</h2>
         <p className="muted small">Upload the company's Excel/CSV price list. It needs three columns: Cat No., Description and MRP. You will confirm the columns before saving.</p>
         <label className="drop">
-          <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => pick(e.target.files?.[0])} />
+          <input
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={(e) => {
+              const picked = e.target.files?.[0];
+              e.target.value = '';
+              void pick(picked);
+            }}
+          />
           <strong>{busy ? 'Reading…' : file ? file.name : 'Choose Excel file'}</strong>
           <span>.xlsx, .xls or .csv</span>
         </label>
@@ -206,48 +296,6 @@ export default function PriceLists() {
           </>
         )}
       </div>
-
-      {importingId && (
-        <div className="card">
-          <h2>Import into {lists.find((l) => l.id === importingId)?.brand}</h2>
-          <p className="muted small">Upload an Excel/CSV file to replace the rows in this price list. Cat No., Description and MRP columns will be matched automatically.</p>
-          <label className="drop">
-            <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => pickImport(e.target.files?.[0])} />
-            <strong>{importBusy ? 'Reading…' : importFile ? importFile.name : 'Choose Excel file'}</strong>
-            <span>.xlsx, .xls or .csv</span>
-          </label>
-
-          {importPreview && (
-            <>
-              <div className="grid">
-                {(['cat', 'desc', 'mrp'] as const).map((k) => (
-                  <div className="field" key={k}>
-                    <label>{k === 'cat' ? 'Cat No. column' : k === 'desc' ? 'Description column' : 'MRP column'}</label>
-                    <select value={importCols[k]} onChange={(e) => setImportCols({ ...importCols, [k]: Number(e.target.value) })}>
-                      {importPreview.headers.map((h, i) => <option key={i} value={i}>{String.fromCharCode(65 + (i % 26))}: {h}</option>)}
-                    </select>
-                  </div>
-                ))}
-              </div>
-              <p className="small"><strong>{importRows.length.toLocaleString('en-IN')}</strong> valid items found (rows without a Cat No. or MRP are skipped). Preview:</p>
-              <div className="table-wrap">
-                <table className="items">
-                  <thead><tr><th>Cat No.</th><th>Description</th><th className="r">MRP</th></tr></thead>
-                  <tbody>
-                    {importPreview?.rows.slice(0, 5).map((r, i) => (
-                      <tr key={i}><td className="cat">{String(r[importCols.cat] ?? '')}</td><td>{String(r[importCols.desc] ?? '')}</td><td className="r">{inr(num(r[importCols.mrp]))}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="actions">
-                <button className="btn primary" onClick={saveImport}>Import into price list</button>
-                <button className="btn ghost" onClick={() => { setImportingId(null); setImportPreview(null); setImportFile(null); }}>Cancel</button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
     </div>
   );
 }

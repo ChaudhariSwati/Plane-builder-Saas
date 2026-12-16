@@ -20,10 +20,16 @@ export default function ProductFinder({ onAdd }: Props) {
   const [qty, setQty] = useState<Record<string, number>>({});
 
   const parsed = useMemo(() => parseQuery(q), [q]);
-  const eff: Filters = { ...parsed.f, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined && v !== '')) };
+  const eff: Filters = {
+    ...Object.fromEntries(Object.entries(parsed.f).filter(([k]) => k !== 'category' && k !== 'accType')),
+    ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined && v !== '')),
+  };
   const facets = useMemo(() => index.facets(q, f), [index, q, f]);
-  const results = useMemo(() => index.search(q, f, 60), [index, q, f]);
-  const active = Object.values(eff).some((v) => v !== undefined && v !== '') || parsed.words.length > 0;
+  const { hits: results, isFuzzy } = useMemo(() => index.searchDetails(q, f, 60), [index, q, f]);
+  const active =
+    Object.values(eff).some((v) => v !== undefined && v !== '') ||
+    parsed.words.length > 0 ||
+    parsed.softTerms.length > 0;
 
   const set = (k: keyof Filters, v: string | number | undefined) => setF((x) => ({ ...x, [k]: v === '' ? undefined : v }));
   const sortNum = (m: Map<number, number>) => [...m.keys()].sort((a, b) => a - b);
@@ -73,7 +79,7 @@ export default function ProductFinder({ onAdd }: Props) {
         {sel({label: "Poles", k: "poles", opts: sortNum(facets.poles), fmt: fmtPole, numeric: true})}
         {showKa && sel({label: "Breaking cap.", k: "ka", opts: sortNum(facets.ka), fmt: fmtKa, numeric: true})}
         {(cat === 'MCB' || facets.curve.size > 0) && cat !== 'MCCB' && sel({ label: 'Curve', k: 'curve', opts: sortStr(facets.curve), fmt: (c) => `${c} curve` })}
-        {(cat === 'MCCB Accessory' || eff.accType) && sel({label: "Accessory", k: "accType", opts: sortStr(facets.accType)})}
+        {(cat === 'MCCB Accessory' || f.accType || parsed.f.accType) && sel({label: "Accessory", k: "accType", opts: sortStr(facets.accType)})}
         {(active || Object.keys(f).length > 0) && (
           <button className="btn small ghost clear-f" onClick={() => { setF({}); setQ(''); }}>Clear all</button>
         )}
@@ -85,7 +91,13 @@ export default function ProductFinder({ onAdd }: Props) {
         <div className="empty">No product matches. Remove a filter or change the words.</div>
       ) : (
         <>
-          <p className="hint">{results.length >= 60 ? 'Showing the first 60 matches — add a filter to narrow down.' : `${results.length} match${results.length === 1 ? '' : 'es'}`}</p>
+          <p className="hint">
+            {isFuzzy
+              ? `No full match — Closest matches (${results.length >= 60 ? 'first 60' : results.length})`
+              : results.length >= 60
+                ? 'Showing the first 60 matches — add a filter to narrow down.'
+                : `${results.length} match${results.length === 1 ? '' : 'es'}`}
+          </p>
           <div className="table-wrap results">
             <table className="items">
               <thead>

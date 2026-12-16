@@ -263,7 +263,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     addList: async (meta, rows) => {
       await db.saveListItems(meta.id, rows);
-      const next = [...lists.filter((l) => l.id !== meta.id), meta];
+      const next = lists.some((l) => l.id === meta.id)
+        ? lists.map((l) => (l.id === meta.id ? meta : l))
+        : [...lists, meta];
       await db.saveListMetas(next);
       setRowsById((r) => ({ ...r, [meta.id]: rows }));
       setLists(next);

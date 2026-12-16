@@ -14,9 +14,124 @@ export interface Filters {
 
 interface Entry {
   key: string;
-  text: string; // upper-case searchable text: code + description + brand + category
+  keyCompact: string;
+  normText: string;
+  spacedNorm: string;
+  compact: string;
+  tokens: string[];
+  tokenSet: Set<string>;
+  alphaTokens: string[];
+  brandGroup: string;
   attrs: ProductAttrs;
   hit: SearchHit;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  isFuzzy: boolean;
+}
+
+/* ---------- shared text normalisation (query & product text alike) ---------- */
+
+const UNIT_NORM_RE = /(\d+(?:\.\d+)?)\s*(amps?|a|ka|poles?|p|ma|volts?|v|kw|kva|hz|mm)\b/gi;
+const UNIT_MAP: Record<string, string> = {
+  amp: 'a',
+  amps: 'a',
+  pole: 'p',
+  poles: 'p',
+  volt: 'v',
+  volts: 'v',
+};
+
+/** Normalises case, units ("100 amps" -> "100a"), hyphens, and punctuation. */
+export function normalizeText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(UNIT_NORM_RE, (_, n: string, u: string) => `${n}${UNIT_MAP[u.toLowerCase()] ?? u.toLowerCase()}`)
+    .replace(/\bchange[\s-]+over\b/g, 'changeover')
+    .replace(/\bpush[\s-]+buttons?\b/g, 'pushbutton')
+    .replace(/\bbus[\s-]+bars?\b/g, 'busbar')
+    .replace(/\bearth[\s-]+leakage\b/g, 'earthleakage')
+    .replace(/\bunder[\s-]+voltage\b/g, 'undervoltage')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/** Light singularisation shared by query words and indexed product words. */
+export function singularizeWord(w: string): string {
+  if (w.length <= 3) return w;
+  if (w.endsWith('ies') && w.length > 4) return w.slice(0, -3) + 'y';
+  if (/(ches|shes|xes|zes|ses)$/.test(w) && w.length > 4) return w.slice(0, -2);
+  if (w.endsWith('s') && !/(ss|us|is|as|sys)$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+function tokenizeNormalized(norm: string): { tokens: string[]; tokenSet: Set<string>; alphaTokens: string[] } {
+  const raw = norm ? norm.split(' ') : [];
+  const tokens: string[] = [];
+  const tokenSet = new Set<string>();
+  const alphaSet = new Set<string>();
+
+  for (let i = 0; i < raw.length; i++) {
+    const w = raw[i];
+    if (!w) continue;
+    const s = singularizeWord(w);
+    tokens.push(w);
+    tokenSet.add(w);
+    if (s !== w) {
+      tokens.push(s);
+      tokenSet.add(s);
+    }
+    if (!/\d/.test(w) && w.length >= 3) {
+      alphaSet.add(w);
+      alphaSet.add(s);
+    }
+    // Index adjacent alpha bigrams so spaced compounds match joined ones ("change over" <-> "changeover").
+    if (i + 1 < raw.length && !/\d/.test(w) && !/\d/.test(raw[i + 1])) {
+      const joined = w + raw[i + 1];
+      const joinedS = singularizeWord(joined);
+      tokenSet.add(joined);
+      tokenSet.add(joinedS);
+      alphaSet.add(joinedS);
+    }
+  }
+  return { tokens, tokenSet, alphaTokens: [...alphaSet] };
+}
+
+/**
+ * Restricted Damerau-Levenshtein (adjacent transpositions count as 1 edit).
+ * Aborts early once distance cannot stay within `maxEdits`.
+ */
+export function editDistance(a: string, b: string, maxEdits: number): number {
+  const m = a.length;
+  const n = b.length;
+  if (a === b) return 0;
+  if (Math.abs(m - n) > maxEdits) return maxEdits + 1;
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    let rowMin = maxEdits + 1;
+    const ai = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ai === b.charCodeAt(j - 1) ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && ai === b.charCodeAt(j - 2) && a.charCodeAt(i - 2) === b.charCodeAt(j - 1)) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxEdits) return maxEdits + 1;
+  }
+  return dp[m][n];
+}
+
+function maxFuzzyEdits(word: string): number {
+  if (/\d/.test(word) || word.length < 4) return 0;
+  return word.length >= 8 ? 2 : 1;
 }
 
 /* ---------- natural-language query parsing ("mccb 100a 4p 36ka schneider") ---------- */
@@ -29,17 +144,17 @@ const CATEGORY_WORDS: [RegExp, string][] = [
   [/^acbs?$/, 'ACB'],
   [/^contactors?$/, 'Contactor'],
   [/^mpcbs?$/, 'MPCB'],
-  [/^(olr|relay|overload)$/, 'Overload relay'],
+  [/^(olr|relay|relays|overload)$/, 'Overload relay'],
   [/^isolators?$/, 'Isolator'],
-  [/^(changeover|c\/o)$/, 'Changeover'],
+  [/^(changeover|changeovers|c\/o)$/, 'Changeover'],
   [/^(db|dbs)$/, 'Distribution board'],
   [/^fuses?$/, 'Fuse'],
 ];
 const ACC_WORDS: [RegExp, string][] = [
   [/^spread/, 'Spreader'],
-  [/^(handle|rotary|rom)$/, 'Rotary handle'],
+  [/^(handle|handles|rotary|rom)$/, 'Rotary handle'],
   [/^(aux|auxiliary|alarm)$/, 'Aux / alarm contact'],
-  [/^shunt$/, 'Shunt trip'],
+  [/^shunts?$/, 'Shunt trip'],
   [/^(uv|uvr|undervoltage)$/, 'Undervoltage release'],
   [/^(lug|lugs|terminal|terminals)$/, 'Terminals / lugs'],
   [/^interlock/, 'Interlock'],
@@ -57,42 +172,69 @@ const POLE_WORDS: [RegExp, number][] = [
   [/^(4p|fp|tpn|3p\+n|4pole|4-pole)$/, 4],
 ];
 
+const CATEGORY_SYNONYMS: Record<string, string[]> = {
+  'Overload relay': ['olr', 'overload', 'relay'],
+  RCCB: ['rccb', 'elcb', 'rcd'],
+  Changeover: ['changeover', 'co'],
+  'Distribution board': ['db', 'distribution', 'board'],
+  'Rotary handle': ['rotary', 'handle', 'rom'],
+  'Undervoltage release': ['uv', 'uvr', 'undervoltage'],
+};
+
 export interface ParsedQuery {
-  words: string[]; // plain words that must appear in code/description
+  words: string[]; // plain words to match in code/description
+  softTerms: string[]; // query terms inferred as category/accessory hints (boost, do not exclude)
   f: Filters;
 }
 
 export function parseQuery(q: string): ParsedQuery {
-  const raw = q
+  const pre = q
     .toLowerCase()
-    .replace(/(\d)\s+(a|amp|amps|ka|p|pole|poles)\b/g, '$1$2') // "100 a" -> "100a"
+    .replace(UNIT_NORM_RE, (_, n: string, u: string) => `${n}${UNIT_MAP[u.toLowerCase()] ?? u.toLowerCase()}`)
+    .replace(/\bchange[\s-]+over\b/g, 'changeover')
+    .replace(/\bpush[\s-]+buttons?\b/g, 'pushbutton')
+    .replace(/\bbus[\s-]+bars?\b/g, 'busbar')
+    .replace(/\bearth[\s-]+leakage\b/g, 'earthleakage')
+    .replace(/\bunder[\s-]+voltage\b/g, 'undervoltage')
     .replace(/\b([bcdk])[\s-]?curve\b/g, 'curve:$1')
-    .replace(/\bcurve[\s-]?([bcdk])\b/g, 'curve:$1')
-    .split(/[\s,]+/)
-    .filter(Boolean);
+    .replace(/\bcurve[\s-]?([bcdk])\b/g, 'curve:$1');
+
+  const raw = pre.split(/[\s,]+/).filter(Boolean);
   const f: Filters = {};
   const words: string[] = [];
+  const softTerms: string[] = [];
+
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i];
     let m: RegExpMatchArray | null;
     if ((m = w.match(/^curve:([bcdk])$/))) { f.curve = m[1].toUpperCase(); continue; }
     if ((m = w.match(/^(\d+(?:\.\d+)?)ka$/))) { f.ka = Number(m[1]); continue; }
     if ((m = w.match(/^(\d+(?:\.\d+)?)(a|amp|amps)$/))) { f.amps = Number(m[1]); continue; }
-    if ((m = w.match(/^([1-4])(pole|poles)$/))) { f.poles = Number(m[1]); continue; }
+    if ((m = w.match(/^([1-4])(p|pole|poles)$/))) { f.poles = Number(m[1]); continue; }
     if (w === 'pole' || w === 'poles') continue;
     const pole = POLE_WORDS.find(([re]) => re.test(w));
     if (pole) { f.poles = pole[1]; continue; }
     const cat = CATEGORY_WORDS.find(([re]) => re.test(w));
-    if (cat) { f.category = cat[1]; continue; }
+    if (cat) {
+      f.category = cat[1];
+      const norm = singularizeWord(w.replace(/[^a-z0-9]/g, ''));
+      if (norm) softTerms.push(norm);
+      continue;
+    }
     const acc = ACC_WORDS.find(([re]) => re.test(w));
-    if (acc) { f.accType = acc[1]; continue; }
+    if (acc) {
+      f.accType = acc[1];
+      const norm = singularizeWord(w.replace(/[^a-z0-9]/g, ''));
+      if (norm) softTerms.push(norm);
+      continue;
+    }
     const brand = BRAND_WORDS.find(([re]) => re.test(w));
     if (brand) { f.brand = brand[1]; continue; }
     if (['for', 'with', 'of', 'and', 'the', 'curve', 'amp', 'amps'].includes(w)) continue;
     words.push(w.toUpperCase());
   }
   if (f.accType && !f.category) f.category = 'MCCB Accessory';
-  return { words, f };
+  return { words, softTerms, f };
 }
 
 /** Brand filter value matches a list's brand name ("L&T" matches "L&T (Lauritz Knudsen)"). */
@@ -116,10 +258,18 @@ export class PriceIndex {
   private entries: Entry[] = [];
   /** Codes with □ placeholders (coil voltage etc.) matched by pattern. */
   private patterns: { re: RegExp; hits: SearchHit[] }[] = [];
+  /** Unique alphabetical tokens grouped by length for sub-millisecond fuzzy lookup. */
+  private vocabByLen = new Map<number, string[]>();
+  /** Unique alphabetical tokens for fast prefix/substring pre-check. */
+  private alphaVocab: string[] = [];
+  private lastTermCache: { key: string; val: ReturnType<PriceIndex['computeQueryTerms']> } | null = null;
 
   constructor(lists: { meta: PriceListMeta; rows: PriceRow[] }[]) {
+    const vocabSet = new Set<string>();
+    const brandGroups = BRAND_WORDS.map(([, n]) => n);
     for (const { meta, rows } of lists) {
       if (!meta.enabled) continue;
+      const brandGroup = brandGroups.find((n) => brandMatches(meta.brand, n)) ?? meta.brand;
       for (const row of rows) {
         const key = catKey(row[0]);
         if (!key) continue;
@@ -128,9 +278,23 @@ export class PriceIndex {
         if (arr) arr.push(hit);
         else this.map.set(key, [hit]);
         const attrs = row[3] ?? {};
+        const catSyns = attrs.c ? (CATEGORY_SYNONYMS[attrs.c] ?? []).join(' ') : '';
+        const accSyns = attrs.t ? (CATEGORY_SYNONYMS[attrs.t] ?? []).join(' ') : '';
+        const rawText = `${key} ${row[1]} ${meta.brand} ${attrs.c ?? ''} ${attrs.t ?? ''} ${catSyns} ${accSyns} ${(attrs.f ?? []).join(' ')}`;
+        const normText = normalizeText(rawText);
+        const { tokens, tokenSet, alphaTokens } = tokenizeNormalized(normText);
+        for (const t of alphaTokens) vocabSet.add(t);
+
         this.entries.push({
           key,
-          text: `${key} ${row[1]} ${meta.brand} ${attrs.c ?? ''} ${attrs.t ?? ''} ${(attrs.f ?? []).join(' ')}`.toUpperCase(),
+          keyCompact: key.replace(/[^A-Z0-9]/g, ''),
+          normText,
+          spacedNorm: ' ' + normText,
+          compact: normText.replace(/\s+/g, ''),
+          tokens,
+          tokenSet,
+          alphaTokens,
+          brandGroup,
           attrs,
           hit,
         });
@@ -139,6 +303,13 @@ export class PriceIndex {
           this.patterns.push({ re, hits: [hit] });
         }
       }
+    }
+    this.alphaVocab = [...vocabSet];
+    for (const w of vocabSet) {
+      const len = w.length;
+      const bucket = this.vocabByLen.get(len);
+      if (bucket) bucket.push(w);
+      else this.vocabByLen.set(len, [w]);
     }
   }
 
@@ -163,60 +334,274 @@ export class PriceIndex {
     return [];
   }
 
+  private buildFuzzyMap(term: string): Map<string, number> {
+    const out = new Map<string, number>();
+    const maxEdits = maxFuzzyEdits(term);
+    if (maxEdits <= 0) return out;
+    const minLen = Math.max(3, term.length - maxEdits);
+    const maxLen = term.length + maxEdits;
+    for (let len = minLen; len <= maxLen; len++) {
+      const bucket = this.vocabByLen.get(len);
+      if (!bucket) continue;
+      for (const cand of bucket) {
+        const d = editDistance(term, cand, maxEdits);
+        if (d > 0 && d <= maxEdits) out.set(cand, d);
+      }
+    }
+    return out;
+  }
+
+  private prepareQueryTerms(query: string, filters: Filters) {
+    const cacheKey = `${query}\0${filters.brand ?? ''}\0${filters.category ?? ''}\0${filters.amps ?? ''}\0${filters.poles ?? ''}\0${filters.ka ?? ''}\0${filters.curve ?? ''}\0${filters.accType ?? ''}`;
+    if (this.lastTermCache?.key === cacheKey) return this.lastTermCache.val;
+    const val = this.computeQueryTerms(query, filters);
+    this.lastTermCache = { key: cacheKey, val };
+    return val;
+  }
+
+  private computeQueryTerms(query: string, filters: Filters) {
+    const { words, softTerms, f } = parseQuery(query);
+    const cleanDropdown: Filters = Object.fromEntries(
+      Object.entries(filters).filter(([, v]) => v !== undefined && v !== ''),
+    );
+    // Strict filters: explicit dropdowns + parsed specs/brand (NOT inferred category/accType).
+    const strict: Filters = {
+      brand: cleanDropdown.brand ?? f.brand,
+      category: cleanDropdown.category,
+      accType: cleanDropdown.accType,
+      amps: cleanDropdown.amps ?? f.amps,
+      poles: cleanDropdown.poles ?? f.poles,
+      ka: cleanDropdown.ka ?? f.ka,
+      curve: cleanDropdown.curve ?? f.curve,
+    };
+
+    const rawTerms = [...softTerms, ...words.map((w) => w.toLowerCase())];
+    const terms: {
+      rawUpper: string;
+      rawCompact: string;
+      norm: string;
+      sing: string;
+      prefixNorm: string;
+      prefixSing: string;
+      canExactKey: boolean;
+      canPrefixKey: boolean;
+      canWordPrefix: boolean;
+      canSubstring: boolean;
+      fuzzyList: [string, number][];
+    }[] = [];
+    for (const t of rawTerms) {
+      const rawUpper = t.toUpperCase();
+      const rawCompact = rawUpper.replace(/[^A-Z0-9]/g, '');
+      const norm = normalizeText(t).replace(/\s+/g, '');
+      if (!norm) continue;
+      const sing = singularizeWord(norm);
+      const isCodeLike = /\d/.test(norm);
+      let canWordPrefix = isCodeLike || norm.length < 3;
+      let canSubstring = isCodeLike || norm.length < 3;
+      if (!canWordPrefix) {
+        for (let i = 0; i < this.alphaVocab.length; i++) {
+          const tok = this.alphaVocab[i];
+          if (!canWordPrefix && (tok.startsWith(norm) || (sing !== norm && tok.startsWith(sing)))) {
+            canWordPrefix = true;
+            canSubstring = true;
+            break;
+          }
+          if (!canSubstring && tok.includes(norm)) {
+            canSubstring = true;
+          }
+        }
+      }
+      const canExactKey = this.map.has(rawUpper);
+      const canPrefixKey = canExactKey || canWordPrefix || isCodeLike;
+      const fuzzyMap = isCodeLike ? new Map<string, number>() : this.buildFuzzyMap(sing);
+      terms.push({
+        rawUpper,
+        rawCompact,
+        norm,
+        sing,
+        prefixNorm: ' ' + norm,
+        prefixSing: ' ' + sing,
+        canExactKey,
+        canPrefixKey,
+        canWordPrefix,
+        canSubstring,
+        fuzzyList: [...fuzzyMap.entries()].sort((a, b) => a[1] - b[1]),
+      });
+    }
+
+    return { strict, softCat: cleanDropdown.category ? undefined : f.category, softAcc: cleanDropdown.accType ? undefined : f.accType, terms };
+  }
+
+  private scoreEntry(
+    e: Entry,
+    terms: ReturnType<PriceIndex['prepareQueryTerms']>['terms'],
+    queryKey: string,
+    softCat?: string,
+    softAcc?: string,
+  ): { score: number; usedFuzzy: boolean } | null {
+    if (terms.length === 0) {
+      let s = 100;
+      if (softCat && e.attrs.c === softCat) s += 30;
+      if (softAcc && e.attrs.t === softAcc) s += 20;
+      return { score: s, usedFuzzy: false };
+    }
+
+    let score = 0;
+    let usedFuzzy = false;
+
+    for (const term of terms) {
+      const rawCode = term.rawUpper;
+      const rawCompact = term.rawCompact;
+
+      // 1. Exact Cat No.
+      if (
+        (term.canExactKey && (e.key === rawCode || (rawCompact && e.keyCompact === rawCompact))) ||
+        (terms.length === 1 && queryKey && e.key === queryKey)
+      ) {
+        score += 10000;
+        continue;
+      }
+      // 2. Cat No. prefix
+      if (term.canPrefixKey && (e.key.startsWith(rawCode) || (rawCompact && e.keyCompact.startsWith(rawCompact)))) {
+        score += 5000;
+        continue;
+      }
+      // 3. Whole word (normalised & singularised)
+      if (e.tokenSet.has(term.norm) || (term.sing !== term.norm && e.tokenSet.has(term.sing))) {
+        score += 1000;
+        continue;
+      }
+      // 4. Word prefix
+      if (
+        term.canWordPrefix &&
+        (e.spacedNorm.includes(term.prefixNorm) || (term.sing !== term.norm && e.spacedNorm.includes(term.prefixSing)))
+      ) {
+        score += 500;
+        continue;
+      }
+      // 5. Substring (in Cat No. or normalised/compact text)
+      if (term.canSubstring && (e.key.includes(rawCode) || e.normText.includes(term.norm) || e.compact.includes(term.norm))) {
+        score += 200;
+        continue;
+      }
+      // 6. Fuzzy (never for numbers or Cat Nos)
+      if (term.fuzzyList.length > 0) {
+        let bestDist = 99;
+        for (let i = 0; i < term.fuzzyList.length; i++) {
+          const [cand, dist] = term.fuzzyList[i];
+          if (e.tokenSet.has(cand)) {
+            bestDist = dist;
+            break;
+          }
+        }
+        if (bestDist <= 2) {
+          usedFuzzy = true;
+          score += bestDist === 1 ? 60 : 30;
+          continue;
+        }
+      }
+      return null;
+    }
+
+    if (softCat && e.attrs.c === softCat) score += 30;
+    if (softAcc && e.attrs.t === softAcc) score += 20;
+    return { score, usedFuzzy };
+  }
+
+  /** Search returning matched hits and whether fuzzy fallback ("Closest matches") was used. */
+  searchDetails(query: string, filters: Filters = {}, limit = 50): SearchResult {
+    const { strict, softCat, softAcc, terms } = this.prepareQueryTerms(query, filters);
+    const hasCriteria =
+      terms.length > 0 ||
+      softCat !== undefined ||
+      softAcc !== undefined ||
+      Object.values(strict).some((v) => v !== undefined && v !== '');
+    if (!hasCriteria) return { hits: [], isFuzzy: false };
+
+    const k = catKey(query);
+    const fullScored: { h: SearchHit; s: number }[] = [];
+    const fuzzyScored: { h: SearchHit; s: number }[] = [];
+
+    // Cat No. typed: exact / wildcard / suffix hits first.
+    if (k.length >= 3 && /\d/.test(k)) {
+      for (const h of this.find(query)) {
+        if (matchesFilters(h.row[3] ?? {}, h.list.brand, strict)) {
+          fullScored.push({ h, s: 20000 });
+        }
+      }
+    }
+
+    for (const e of this.entries) {
+      if (!matchesFilters(e.attrs, e.hit.list.brand, strict)) continue;
+      const res = this.scoreEntry(e, terms, k, softCat, softAcc);
+      if (!res) continue;
+      if (res.usedFuzzy) fuzzyScored.push({ h: e.hit, s: res.score });
+      else fullScored.push({ h: e.hit, s: res.score });
+    }
+
+    const isFuzzy = fullScored.length === 0 && fuzzyScored.length > 0;
+    const pool = fullScored.length > 0 ? fullScored : fuzzyScored;
+    const cmp = (a: { h: SearchHit; s: number }, b: { h: SearchHit; s: number }) =>
+      b.s - a.s || (a.h.row[3]?.a ?? 0) - (b.h.row[3]?.a ?? 0) || a.h.row[2] - b.h.row[2];
+
+    let ordered = pool;
+    if (pool.length > limit * 4) {
+      // Bucket by score descending so we only sort the top buckets covering `limit` unique items.
+      const byScore = new Map<number, { h: SearchHit; s: number }[]>();
+      for (let i = 0; i < pool.length; i++) {
+        const item = pool[i];
+        const b = byScore.get(item.s);
+        if (b) b.push(item);
+        else byScore.set(item.s, [item]);
+      }
+      const scores = [...byScore.keys()].sort((a, b) => b - a);
+      const top: { h: SearchHit; s: number }[] = [];
+      for (const sc of scores) {
+        const b = byScore.get(sc)!;
+        top.push(...b);
+        if (top.length >= limit * 2) break;
+      }
+      ordered = top;
+    }
+
+    const seen = new Set<SearchHit>();
+    const hits: SearchHit[] = [];
+    ordered.sort(cmp);
+    for (let i = 0; i < ordered.length && hits.length < limit; i++) {
+      const h = ordered[i].h;
+      if (!seen.has(h)) {
+        seen.add(h);
+        hits.push(h);
+      }
+    }
+
+    return { hits, isFuzzy };
+  }
+
   /**
    * Search by Cat No. or by words / specs ("mccb 100a 4p 36ka", "rccb 63a", "spreader cvs")
    * plus explicit filters. Returns best matches first.
    */
   search(query: string, filters: Filters = {}, limit = 50): SearchHit[] {
-    const { words, f } = parseQuery(query);
-    const all: Filters = { ...f, ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== undefined && v !== '')) };
-    const k = catKey(query);
-    const scored: { h: SearchHit; s: number }[] = [];
-    const hasCriteria = words.length > 0 || Object.values(all).some((v) => v !== undefined && v !== '');
-    if (!hasCriteria) return [];
+    return this.searchDetails(query, filters, limit).hits;
+  }
 
-    // Cat No. typed: exact / pattern hits first.
-    if (k.length >= 3 && /\d/.test(k)) {
-      for (const h of this.find(query)) scored.push({ h, s: 1000 });
-    }
-    for (const e of this.entries) {
-      if (!matchesFilters(e.attrs, e.hit.list.brand, all)) continue;
-      let s = 10;
-      if (words.length) {
-        let ok = true;
-        for (const w of words) {
-          if (e.key.startsWith(w)) s += 60;
-          else if (e.key.includes(w)) s += 30;
-          else if (e.text.includes(w)) s += 10;
-          else {
-            ok = false;
-            break;
-          }
-        }
-        if (!ok) continue;
-      }
-      if (e.key === k) s += 500;
-      scored.push({ h: e.hit, s });
-    }
-    const seen = new Set<SearchHit>();
-    return scored
-      .sort((a, b) => b.s - a.s || (a.h.row[3]?.a ?? 0) - (b.h.row[3]?.a ?? 0) || a.h.row[2] - b.h.row[2])
-      .filter(({ h }) => (seen.has(h) ? false : (seen.add(h), true)))
-      .slice(0, limit)
-      .map(({ h }) => h);
+  /** Short suggestions for the search box, including whether fuzzy fallback was used. */
+  suggestDetails(input: string, limit = 8): SearchResult {
+    if (input.trim().length < 2) return { hits: [], isFuzzy: false };
+    return this.searchDetails(input, {}, limit);
   }
 
   /** Short suggestions for the search box. */
   suggest(input: string, limit = 8): SearchHit[] {
-    if (input.trim().length < 2) return [];
-    return this.search(input, {}, limit);
+    return this.suggestDetails(input, limit).hits;
   }
 
-  /** Distinct filter values available for the current query + filters (for the dropdowns). */
+  /** Distinct filter values available for the current query + filters (uses the same matching as search()). */
   facets(query: string, filters: Filters) {
-    const { words, f } = parseQuery(query);
-    const base: Filters = { ...f, ...filters };
-    const out = {
+    const { strict, terms } = this.prepareQueryTerms(query, filters);
+    const queryKey = catKey(query);
+    const makeMaps = () => ({
       brand: new Map<string, number>(),
       category: new Map<string, number>(),
       amps: new Map<number, number>(),
@@ -224,23 +609,43 @@ export class PriceIndex {
       ka: new Map<number, number>(),
       curve: new Map<string, number>(),
       accType: new Map<string, number>(),
-    };
+    });
+    const fullOut = makeMaps();
+    const fuzzyOut = makeMaps();
+    let hasFull = false;
+
     const inc = <T,>(m: Map<T, number>, v: T | undefined) => v != null && m.set(v, (m.get(v) ?? 0) + 1);
-    const brandOf = (b: string) => BRAND_WORDS.map(([, n]) => n).find((n) => brandMatches(b, n)) ?? b;
-    for (const e of this.entries) {
-      if (words.length && !words.every((w) => e.text.includes(w))) continue;
+
+    const addFacets = (out: ReturnType<typeof makeMaps>, e: Entry) => {
       const a = e.attrs;
-      const b = e.hit.list.brand;
-      // each facet ignores its own filter so the user can switch value
-      if (matchesFilters(a, b, { ...base, brand: undefined })) inc(out.brand, brandOf(b));
-      if (matchesFilters(a, b, { ...base, category: undefined, accType: undefined })) inc(out.category, a.c);
-      if (matchesFilters(a, b, { ...base, amps: undefined })) inc(out.amps, a.a);
-      if (matchesFilters(a, b, { ...base, poles: undefined })) inc(out.poles, a.p);
-      if (matchesFilters(a, b, { ...base, ka: undefined })) inc(out.ka, a.k);
-      if (matchesFilters(a, b, { ...base, curve: undefined })) inc(out.curve, a.cv);
-      if (matchesFilters(a, b, { ...base, accType: undefined })) inc(out.accType, a.t);
+      const bOk = !strict.brand || brandMatches(e.hit.list.brand, strict.brand);
+      const cOk = !strict.category || a.c === strict.category;
+      const aOk = strict.amps == null || a.a === strict.amps;
+      const pOk = strict.poles == null || a.p === strict.poles;
+      const kOk = strict.ka == null || a.k === strict.ka;
+      const cvOk = !strict.curve || a.cv === strict.curve;
+      const accOk = !strict.accType || a.t === strict.accType;
+
+      if (cOk && aOk && pOk && kOk && cvOk && accOk) inc(out.brand, e.brandGroup);
+      if (bOk && aOk && pOk && kOk && cvOk) inc(out.category, a.c);
+      if (bOk && cOk && pOk && kOk && cvOk && accOk) inc(out.amps, a.a);
+      if (bOk && cOk && aOk && kOk && cvOk && accOk) inc(out.poles, a.p);
+      if (bOk && cOk && aOk && pOk && cvOk && accOk) inc(out.ka, a.k);
+      if (bOk && cOk && aOk && pOk && kOk && accOk) inc(out.curve, a.cv);
+      if (bOk && cOk && aOk && pOk && kOk && cvOk) inc(out.accType, a.t);
+    };
+
+    for (const e of this.entries) {
+      const res = this.scoreEntry(e, terms, queryKey);
+      if (!res) continue;
+      if (res.usedFuzzy) {
+        if (!hasFull) addFacets(fuzzyOut, e);
+      } else {
+        hasFull = true;
+        addFacets(fullOut, e);
+      }
     }
-    return out;
+    return hasFull ? fullOut : fuzzyOut;
   }
 
   /**
@@ -262,7 +667,7 @@ export class PriceIndex {
       if (frames.length && !ef.length) {
         // no frame on the accessory: keep it only when its description names the breaker's series
         const series = frames.map((y) => fam(y).replace(/\d+$/, ''));
-        if (!series.some((s) => s && e.text.includes(s))) continue;
+        if (!series.some((s) => s && e.normText.includes(s.toLowerCase()))) continue;
       }
       if (a.p && e.attrs.p && e.attrs.p !== a.p) continue;
       list.push(e.hit);

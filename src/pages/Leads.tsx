@@ -1,7 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../AppContext';
+import { PhoneField, SearchableSelect } from '../components/LeadContactFields';
 import { showDate, todayISO, uid } from '../lib/format';
+import {
+  digitsOnly,
+  formatLeadValidationErrors,
+  parseLegacyPhone,
+  validateLeadContact,
+  validateLeadContactSync,
+  type LeadContactField,
+  type LeadFieldErrors,
+} from '../lib/leadValidation';
+import {
+  DEFAULT_COUNTRY,
+  DEFAULT_INDIA_STATE,
+  getCitiesForLocation,
+  getCountryOptions,
+  getDistrictsForState,
+  getIndiaCities,
+  getIndiaDistricts,
+  getIndiaStates,
+  getStatesForCountry,
+  inferIndiaDistrict,
+  normalizeLocationToken,
+} from '../lib/locations';
 import { followUpUrgency, markFollowUpDone, rescheduleFollowUp } from '../lib/operations';
 import type { FollowUpOutcome, Lead, LeadStatus, SiteVisit } from '../types';
 
@@ -17,13 +40,16 @@ const STATUS_BADGE: Record<LeadStatus, string> = {
 
 const emptyLeadForm = () => ({
   customerName: '',
+  country: DEFAULT_COUNTRY,
+  mobileCountry: DEFAULT_COUNTRY,
   mobile: '',
+  alternateCountry: DEFAULT_COUNTRY,
   alternateMobile: '',
   email: '',
   address: '',
   city: '',
   district: '',
-  state: 'Uttar Pradesh',
+  state: DEFAULT_INDIA_STATE,
   pincode: '',
   source: 'Direct Call',
   requirementNotes: '',
@@ -31,6 +57,17 @@ const emptyLeadForm = () => ({
   nextFollowUpDate: todayISO(),
   status: 'New' as LeadStatus,
 });
+
+function resolveEditableIndiaState(rawState: string): string {
+  const trimmed = (rawState || '').trim();
+  if (!trimmed) return '';
+  const token = normalizeLocationToken(trimmed);
+  if (token === 'dadra and nagar haveli and daman and diu') {
+    return 'The Dadra and Nagar Haveli and Daman and Diu';
+  }
+  const match = getIndiaStates().find((s) => normalizeLocationToken(s) === token);
+  return match ?? trimmed;
+}
 
 export default function Leads() {
   const { leads, employees, quotes, upsertLead, removeLead, toast } = useApp();
@@ -44,6 +81,18 @@ export default function Leads() {
   const [selectedId, setSelectedId] = useState<string>(() => params.get('id') ?? '');
   const [form, setForm] = useState(emptyLeadForm);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [touched, setTouched] = useState<Partial<Record<LeadContactField, boolean>>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const [asyncErrors, setAsyncErrors] = useState<LeadFieldErrors>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  const [stateOptions, setStateOptions] = useState<readonly string[]>(() => getIndiaStates());
+  const [districtOptions, setDistrictOptions] = useState<readonly string[]>(() =>
+    getIndiaDistricts(DEFAULT_INDIA_STATE),
+  );
+  const [cityOptions, setCityOptions] = useState<readonly string[]>([]);
+  const [loadingStates, setLoadingStates] = useState(false);
+  const [loadingCities, setLoadingCities] = useState(false);
 
   // Follow-up action state
   const [reschedDate, setReschedDate] = useState(today);
@@ -88,23 +137,119 @@ export default function Leads() {
     [leads, filtered, selectedId],
   );
 
+  useEffect(() => {
+    let active = true;
+    const country = (form.country || DEFAULT_COUNTRY).toUpperCase();
+    if (country === DEFAULT_COUNTRY) {
+      setStateOptions(getIndiaStates());
+      setLoadingStates(false);
+      return;
+    }
+    setLoadingStates(true);
+    getStatesForCountry(country)
+      .then((list) => {
+        if (active) setStateOptions(list);
+      })
+      .finally(() => {
+        if (active) setLoadingStates(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [form.country]);
+
+  useEffect(() => {
+    let active = true;
+    const country = (form.country || DEFAULT_COUNTRY).toUpperCase();
+    if (country === DEFAULT_COUNTRY) {
+      setDistrictOptions(form.state ? getIndiaDistricts(form.state) : []);
+      return;
+    }
+    getDistrictsForState(country, form.state).then((list) => {
+      if (active) setDistrictOptions(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [form.country, form.state]);
+
+  useEffect(() => {
+    let active = true;
+    const country = (form.country || DEFAULT_COUNTRY).toUpperCase();
+    if (country === DEFAULT_COUNTRY) {
+      setCityOptions(form.state && form.district ? getIndiaCities(form.state, form.district) : []);
+      setLoadingCities(false);
+      return;
+    }
+    if (!form.state && stateOptions.length > 0) {
+      setCityOptions([]);
+      setLoadingCities(false);
+      return;
+    }
+    setLoadingCities(true);
+    getCitiesForLocation(country, form.state, form.district)
+      .then((list) => {
+        if (active) setCityOptions(list);
+      })
+      .finally(() => {
+        if (active) setLoadingCities(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [form.country, form.state, form.district, stateOptions.length]);
+
+  const syncErrors = useMemo(() => validateLeadContactSync(form), [form]);
+  const countrySelectOptions = useMemo(
+    () =>
+      getCountryOptions().map((c) => ({
+        value: c.iso2,
+        label: c.name,
+        hint: c.iso2,
+        flagIso2: c.iso2,
+      })),
+    [],
+  );
+
+  const touch = (field: LeadContactField) => setTouched((prev) => ({ ...prev, [field]: true }));
+  const fieldErr = (field: LeadContactField): string | undefined =>
+    submitted || touched[field] ? (asyncErrors[field] ?? syncErrors[field]) : undefined;
+
   function openNew() {
     setEditingId(null);
     setForm(emptyLeadForm());
+    setTouched({});
+    setSubmitted(false);
+    setAsyncErrors({});
     setView('new');
   }
 
   function openEdit(lead: Lead) {
     setEditingId(lead.id);
+    const country = (lead.country || DEFAULT_COUNTRY).toUpperCase();
+    const parsedMobile = parseLegacyPhone(lead.mobile, lead.mobileCountry ?? country);
+    const parsedAlt = parseLegacyPhone(
+      lead.alternateMobile,
+      lead.alternateCountry ?? parsedMobile.country,
+    );
+    const resolvedState =
+      country === DEFAULT_COUNTRY ? resolveEditableIndiaState(lead.state) : lead.state;
+    const resolvedDistrict =
+      lead.district ||
+      (country === DEFAULT_COUNTRY ? inferIndiaDistrict(resolvedState, lead.city, lead.pincode) : '');
+
     setForm({
       customerName: lead.customerName,
-      mobile: lead.mobile,
-      alternateMobile: lead.alternateMobile,
+      country,
+      mobileCountry: parsedMobile.country,
+      mobile: parsedMobile.digits,
+      alternateCountry: parsedAlt.country,
+      alternateMobile: parsedAlt.digits,
       email: lead.email,
       address: lead.address,
       city: lead.city,
-      district: lead.district,
-      state: lead.state,
+      district: resolvedDistrict,
+      state: resolvedState,
       pincode: lead.pincode,
       source: lead.source,
       requirementNotes: lead.requirementNotes,
@@ -112,36 +257,52 @@ export default function Leads() {
       nextFollowUpDate: lead.nextFollowUpDate,
       status: lead.status,
     });
+    setTouched({});
+    setSubmitted(false);
+    setAsyncErrors({});
     setView('new');
   }
 
   async function saveLeadForm(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.customerName.trim() || !form.mobile.trim() || !form.city.trim()) {
-      return toast('Customer name, mobile, and city are required');
+    setSubmitted(true);
+    const errs = await validateLeadContact(form);
+    setAsyncErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      return toast(formatLeadValidationErrors(errs));
     }
+
+    const normalizedForm = {
+      ...form,
+      customerName: form.customerName.trim(),
+      email: form.email.trim(),
+      address: form.address.trim(),
+      pincode: form.pincode.trim(),
+      alternateCountry: form.alternateMobile ? form.alternateCountry : undefined,
+    };
+
     const now = new Date().toISOString();
     const existing = editingId ? leads.find((l) => l.id === editingId) : undefined;
     const record: Lead = existing
       ? {
           ...existing,
-          ...form,
-          assignedEmployeeId: form.assignedEmployeeId || undefined,
+          ...normalizedForm,
+          assignedEmployeeId: normalizedForm.assignedEmployeeId || undefined,
           updatedAt: now,
         }
       : {
           id: uid(),
-          ...form,
-          assignedEmployeeId: form.assignedEmployeeId || undefined,
-          followUpLogs: form.nextFollowUpDate
+          ...normalizedForm,
+          assignedEmployeeId: normalizedForm.assignedEmployeeId || undefined,
+          followUpLogs: normalizedForm.nextFollowUpDate
             ? [
                 {
                   id: uid(),
-                  date: form.nextFollowUpDate,
+                  date: normalizedForm.nextFollowUpDate,
                   action: 'Scheduled',
                   outcome: 'Pending',
                   note: 'Initial follow-up scheduled',
-                  byEmployeeId: form.assignedEmployeeId || undefined,
+                  byEmployeeId: normalizedForm.assignedEmployeeId || undefined,
                   createdAt: now,
                 },
               ]
@@ -151,11 +312,18 @@ export default function Leads() {
           updatedAt: now,
         };
 
-    await upsertLead(record);
-    setSelectedId(record.id);
-    setParams({ id: record.id });
-    setView('list');
-    toast(existing ? 'Lead updated' : 'Lead created');
+    setSubmitting(true);
+    try {
+      await upsertLead(record);
+      setSelectedId(record.id);
+      setParams({ id: record.id });
+      setView('list');
+      toast(existing ? 'Lead updated' : 'Lead created');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to save lead');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function onReschedule() {
@@ -233,41 +401,240 @@ export default function Leads() {
           <section className="card">
             <h2>Contact details</h2>
             <div className="two-col">
-              <div className="field">
-                <label>Customer / business name <span className="req">*</span></label>
-                <input value={form.customerName} onChange={(e) => f('customerName')(e.target.value)} placeholder="e.g. Suryoday Industrial Panels" />
+              <div className={`field${fieldErr('customerName') ? ' has-error' : ''}`}>
+                <label htmlFor="lead-customer-name">
+                  Customer / business name <span className="req">*</span>
+                </label>
+                <input
+                  id="lead-customer-name"
+                  value={form.customerName}
+                  aria-invalid={Boolean(fieldErr('customerName'))}
+                  onChange={(e) => {
+                    f('customerName')(e.target.value);
+                    setAsyncErrors((prev) => ({ ...prev, customerName: undefined }));
+                  }}
+                  onBlur={() => touch('customerName')}
+                  placeholder="e.g. Suryoday Industrial Panels"
+                />
+                {fieldErr('customerName') && (
+                  <div className="field-err" role="alert">{fieldErr('customerName')}</div>
+                )}
               </div>
-              <div className="field">
-                <label>Mobile <span className="req">*</span></label>
-                <input value={form.mobile} inputMode="tel" onChange={(e) => f('mobile')(e.target.value)} placeholder="10-digit mobile" />
+
+              <PhoneField
+                id="lead-mobile"
+                label="Mobile"
+                required
+                country={form.mobileCountry}
+                value={form.mobile}
+                placeholder={form.mobileCountry === 'IN' ? '10-digit mobile (6-9)' : 'Digits only'}
+                error={fieldErr('mobile')}
+                onCountryChange={(iso2) => {
+                  setForm((x) => ({ ...x, mobileCountry: iso2 }));
+                  setAsyncErrors((prev) => ({ ...prev, mobile: undefined }));
+                  touch('mobile');
+                }}
+                onValueChange={(digits) => {
+                  f('mobile')(digits);
+                  setAsyncErrors((prev) => ({ ...prev, mobile: undefined }));
+                }}
+                onBlur={() => touch('mobile')}
+              />
+
+              <PhoneField
+                id="lead-alt-mobile"
+                label="Alternate mobile"
+                country={form.alternateCountry}
+                value={form.alternateMobile}
+                placeholder={form.alternateCountry === 'IN' ? '10-digit mobile (optional)' : 'Digits only (optional)'}
+                error={fieldErr('alternateMobile')}
+                onCountryChange={(iso2) => {
+                  setForm((x) => ({ ...x, alternateCountry: iso2 }));
+                  setAsyncErrors((prev) => ({ ...prev, alternateMobile: undefined }));
+                  if (form.alternateMobile) touch('alternateMobile');
+                }}
+                onValueChange={(digits) => {
+                  f('alternateMobile')(digits);
+                  setAsyncErrors((prev) => ({ ...prev, alternateMobile: undefined }));
+                }}
+                onBlur={() => touch('alternateMobile')}
+              />
+
+              <div className={`field${fieldErr('email') ? ' has-error' : ''}`}>
+                <label htmlFor="lead-email">Email</label>
+                <input
+                  id="lead-email"
+                  type="email"
+                  value={form.email}
+                  aria-invalid={Boolean(fieldErr('email'))}
+                  onChange={(e) => {
+                    f('email')(e.target.value);
+                    setAsyncErrors((prev) => ({ ...prev, email: undefined }));
+                  }}
+                  onBlur={() => touch('email')}
+                  placeholder="name@company.com"
+                />
+                {fieldErr('email') && (
+                  <div className="field-err" role="alert">{fieldErr('email')}</div>
+                )}
               </div>
-              <div className="field">
-                <label>Alternate mobile</label>
-                <input value={form.alternateMobile} inputMode="tel" onChange={(e) => f('alternateMobile')(e.target.value)} />
-              </div>
-              <div className="field">
-                <label>Email</label>
-                <input type="email" value={form.email} onChange={(e) => f('email')(e.target.value)} />
-              </div>
+
               <div className="field full-span">
-                <label>Address</label>
-                <textarea rows={2} value={form.address} onChange={(e) => f('address')(e.target.value)} />
+                <label htmlFor="lead-address">Address</label>
+                <textarea
+                  id="lead-address"
+                  rows={2}
+                  value={form.address}
+                  onChange={(e) => f('address')(e.target.value)}
+                />
               </div>
-              <div className="field">
-                <label>City <span className="req">*</span></label>
-                <input value={form.city} onChange={(e) => f('city')(e.target.value)} placeholder="Lucknow" />
-              </div>
-              <div className="field">
-                <label>District</label>
-                <input value={form.district} onChange={(e) => f('district')(e.target.value)} />
-              </div>
-              <div className="field">
-                <label>State</label>
-                <input value={form.state} onChange={(e) => f('state')(e.target.value)} />
-              </div>
-              <div className="field">
-                <label>Pincode</label>
-                <input value={form.pincode} inputMode="numeric" onChange={(e) => f('pincode')(e.target.value)} />
+
+              <SearchableSelect
+                id="lead-country"
+                label="Country"
+                required
+                value={form.country}
+                options={countrySelectOptions}
+                placeholder="Search country..."
+                error={fieldErr('country')}
+                onChange={(nextCountry) => {
+                  const chosen = nextCountry || DEFAULT_COUNTRY;
+                  setForm((x) => ({
+                    ...x,
+                    country: chosen,
+                    state: '',
+                    district: '',
+                    city: '',
+                  }));
+                  setAsyncErrors((prev) => ({
+                    ...prev,
+                    country: undefined,
+                    state: undefined,
+                    district: undefined,
+                    city: undefined,
+                    pincode: undefined,
+                  }));
+                  touch('country');
+                }}
+                onBlur={() => touch('country')}
+              />
+
+              <SearchableSelect
+                id="lead-state"
+                label="State"
+                required={form.country === DEFAULT_COUNTRY || stateOptions.length > 0}
+                value={form.state}
+                options={stateOptions.map((s) => ({ value: s, label: s }))}
+                loading={loadingStates}
+                disabled={form.country !== DEFAULT_COUNTRY && !loadingStates && stateOptions.length === 0}
+                placeholder={
+                  form.country !== DEFAULT_COUNTRY && !loadingStates && stateOptions.length === 0
+                    ? 'Not applicable for country'
+                    : 'Search state...'
+                }
+                error={fieldErr('state')}
+                onChange={(nextState) => {
+                  setForm((x) => ({
+                    ...x,
+                    state: nextState,
+                    district: '',
+                    city: '',
+                  }));
+                  setAsyncErrors((prev) => ({
+                    ...prev,
+                    state: undefined,
+                    district: undefined,
+                    city: undefined,
+                    pincode: undefined,
+                  }));
+                  touch('state');
+                }}
+                onBlur={() => touch('state')}
+              />
+
+              <SearchableSelect
+                id="lead-district"
+                label="District"
+                required={form.country === DEFAULT_COUNTRY}
+                value={form.district}
+                options={districtOptions.map((d) => ({ value: d, label: d }))}
+                disabled={
+                  form.country !== DEFAULT_COUNTRY || !form.state || districtOptions.length === 0
+                }
+                placeholder={
+                  form.country !== DEFAULT_COUNTRY
+                    ? 'Not applicable for selected country'
+                    : form.state
+                      ? 'Search district...'
+                      : 'Select state first'
+                }
+                error={fieldErr('district')}
+                onChange={(nextDistrict) => {
+                  setForm((x) => ({
+                    ...x,
+                    district: nextDistrict,
+                    city: '',
+                  }));
+                  setAsyncErrors((prev) => ({
+                    ...prev,
+                    district: undefined,
+                    city: undefined,
+                    pincode: undefined,
+                  }));
+                  touch('district');
+                }}
+                onBlur={() => touch('district')}
+              />
+
+              <SearchableSelect
+                id="lead-city"
+                label="City"
+                required
+                value={form.city}
+                options={cityOptions.map((c) => ({ value: c, label: c }))}
+                loading={loadingCities}
+                disabled={
+                  form.country === DEFAULT_COUNTRY
+                    ? !form.district
+                    : stateOptions.length > 0 && !form.state
+                }
+                placeholder={
+                  form.country === DEFAULT_COUNTRY
+                    ? form.district
+                      ? 'Search city...'
+                      : 'Select district first'
+                    : form.state || stateOptions.length === 0
+                      ? 'Search city...'
+                      : 'Select state first'
+                }
+                error={fieldErr('city')}
+                onChange={(nextCity) => {
+                  f('city')(nextCity);
+                  setAsyncErrors((prev) => ({ ...prev, city: undefined }));
+                  touch('city');
+                }}
+                onBlur={() => touch('city')}
+              />
+
+              <div className={`field${fieldErr('pincode') ? ' has-error' : ''}`}>
+                <label htmlFor="lead-pincode">Pincode</label>
+                <input
+                  id="lead-pincode"
+                  value={form.pincode}
+                  inputMode={form.country === DEFAULT_COUNTRY ? 'numeric' : 'text'}
+                  maxLength={form.country === DEFAULT_COUNTRY ? 6 : 12}
+                  aria-invalid={Boolean(fieldErr('pincode'))}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    f('pincode')(form.country === DEFAULT_COUNTRY ? digitsOnly(raw).slice(0, 6) : raw);
+                    setAsyncErrors((prev) => ({ ...prev, pincode: undefined }));
+                  }}
+                  onBlur={() => touch('pincode')}
+                  placeholder={form.country === DEFAULT_COUNTRY ? '6-digit pincode (optional)' : 'Postal code (optional)'}
+                />
+                {fieldErr('pincode') && (
+                  <div className="field-err" role="alert">{fieldErr('pincode')}</div>
+                )}
               </div>
             </div>
           </section>
@@ -314,7 +681,9 @@ export default function Leads() {
           </section>
 
           <div className="actions sticky">
-            <button type="submit" className="btn primary big">{editingId ? 'Save changes' : 'Create lead'}</button>
+            <button type="submit" className="btn primary big" disabled={submitting}>
+              {submitting ? 'Saving...' : editingId ? 'Save changes' : 'Create lead'}
+            </button>
             <button type="button" className="btn" onClick={() => setView('list')}>Cancel</button>
           </div>
         </form>

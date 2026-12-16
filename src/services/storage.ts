@@ -20,6 +20,7 @@ import type {
   PriceRow,
   Quote,
 } from '../types';
+import { assertValidLeadContact } from '../lib/leadValidation';
 const DB_NAME = 'quotedesk';
 const DB_VERSION = 3;
 const STORES = [
@@ -118,8 +119,36 @@ export const loadDraft = () => get<Quote>('kv', 'draft');
 export const saveDraft = (q: Quote) => put('kv', 'draft', q);
 
 /* ---------- leads ---------- */
+const LEAD_CONTACT_FIELDS: Array<keyof Lead> = [
+  'customerName',
+  'country',
+  'mobileCountry',
+  'mobile',
+  'alternateCountry',
+  'alternateMobile',
+  'email',
+  'address',
+  'state',
+  'district',
+  'city',
+  'pincode',
+];
+
+export async function validateLeadBeforeSave(lead: Lead, existing?: Lead): Promise<void> {
+  const contactChanged =
+    !existing ||
+    LEAD_CONTACT_FIELDS.some((field) => (existing[field] ?? '') !== (lead[field] ?? ''));
+  if (contactChanged) {
+    await assertValidLeadContact(lead);
+  }
+}
+
 export const loadLeads = () => loadSorted<Lead>('leads');
-export const saveLead = (l: Lead) => put('leads', l.id, l);
+export async function saveLead(l: Lead): Promise<void> {
+  const existing = await get<Lead>('leads', l.id);
+  await validateLeadBeforeSave(l, existing);
+  await put('leads', l.id, l);
+}
 export const deleteLead = (id: string) => del('leads', id);
 
 /* ---------- payments ---------- */
