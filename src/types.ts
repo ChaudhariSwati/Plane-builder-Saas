@@ -39,6 +39,10 @@ export interface QuoteItem {
   mrp: number;
   qty: number;
   disc: number; // %
+  unit?: string;
+  hsn?: string;
+  custom?: boolean;
+  kind?: 'item' | 'section';
 }
 
 export interface Party {
@@ -49,20 +53,28 @@ export interface Party {
 }
 
 export type QuoteStatus = 'Draft' | 'Sent' | 'Revised' | 'Approved' | 'Rejected';
+export type QuoteTaxType = 'cgst_sgst' | 'igst';
 
 export interface Quote {
   id: string;
   number: string;
   date: string; // YYYY-MM-DD
+  validUntil?: string; // YYYY-MM-DD
   party: Party;
   items: QuoteItem[];
   gstRate: number;
+  taxType?: QuoteTaxType;
+  terms?: string;
   notes: string;
   createdAt: string;
   updatedAt: string;
   leadId?: string;
   status?: QuoteStatus;
   reservedByCat?: Record<string, number>;
+  revisionGroupId?: string;
+  revisionNo?: number;
+  parentQuoteId?: string;
+  supersededByQuoteId?: string;
 }
 
 export interface CompanyProfile {

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../AppContext';
+import { FieldError } from '../components/FieldError';
 import { PhoneField, SearchableSelect } from '../components/LeadContactFields';
 import { showDate, todayISO, uid } from '../lib/format';
 import {
@@ -12,6 +13,12 @@ import {
   type LeadContactField,
   type LeadFieldErrors,
 } from '../lib/leadValidation';
+import {
+  focusFirstError,
+  normalizeEmail,
+  normalizeIndianMobile,
+  validateDate,
+} from '../lib/validation';
 import {
   DEFAULT_COUNTRY,
   DEFAULT_INDIA_STATE,
@@ -81,7 +88,7 @@ export default function Leads() {
   const [selectedId, setSelectedId] = useState<string>(() => params.get('id') ?? '');
   const [form, setForm] = useState(emptyLeadForm);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [touched, setTouched] = useState<Partial<Record<LeadContactField, boolean>>>({});
+  const [touched, setTouched] = useState<Partial<Record<LeadContactField | 'nextFollowUpDate', boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
   const [asyncErrors, setAsyncErrors] = useState<LeadFieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -101,7 +108,10 @@ export default function Leads() {
   const [doneNextDate, setDoneNextDate] = useState('');
   const [doneNote, setDoneNote] = useState('');
 
-  // Site visit form state
+  const formRef = useRef<HTMLFormElement>(null);
+  const [reschedErr, setReschedErr] = useState<string | undefined>();
+  const [doneNextErr, setDoneNextErr] = useState<string | undefined>();
+  const [svErr, setSvErr] = useState<string | undefined>();
   const [svDate, setSvDate] = useState(today);
   const [svTime, setSvTime] = useState('11:00');
   const [svEngineerId, setSvEngineerId] = useState('');
@@ -110,6 +120,15 @@ export default function Leads() {
   const [svNotes, setSvNotes] = useState('');
 
   useEffect(() => {
+    if (params.get('new') === '1') {
+      setEditingId(null);
+      setForm(emptyLeadForm());
+      setTouched({});
+      setSubmitted(false);
+      setAsyncErrors({});
+      setView('new');
+      return;
+    }
     const qId = params.get('id');
     if (qId) {
       setSelectedId(qId);
@@ -268,21 +287,33 @@ export default function Leads() {
     setSubmitted(true);
     const errs = await validateLeadContact(form);
     setAsyncErrors(errs);
-    if (Object.keys(errs).length > 0) {
-      return toast(formatLeadValidationErrors(errs));
+    const existing = editingId ? leads.find((l) => l.id === editingId) : undefined;
+    const minFollowUpDate = existing?.createdAt.slice(0, 10) || todayISO();
+    const followDateRes = validateDate(form.nextFollowUpDate, 'Follow-up date', {
+      required: false,
+      minDate: minFollowUpDate,
+      minLabel: showDate(minFollowUpDate),
+    });
+    if (Object.keys(errs).length > 0 || !followDateRes.ok) {
+      requestAnimationFrame(() => focusFirstError(formRef.current));
+      return toast(followDateRes.ok ? formatLeadValidationErrors(errs) : (followDateRes.error ?? 'Invalid follow-up date'));
     }
 
     const normalizedForm = {
       ...form,
       customerName: form.customerName.trim(),
-      email: form.email.trim(),
+      mobile: form.mobileCountry === 'IN' ? normalizeIndianMobile(form.mobile) : form.mobile.trim(),
+      alternateMobile:
+        form.alternateMobile.trim() && form.alternateCountry === 'IN'
+          ? normalizeIndianMobile(form.alternateMobile)
+          : form.alternateMobile.trim(),
+      email: normalizeEmail(form.email),
       address: form.address.trim(),
       pincode: form.pincode.trim(),
-      alternateCountry: form.alternateMobile ? form.alternateCountry : undefined,
+      alternateCountry: form.alternateMobile.trim() ? form.alternateCountry : undefined,
     };
 
     const now = new Date().toISOString();
-    const existing = editingId ? leads.find((l) => l.id === editingId) : undefined;
     const record: Lead = existing
       ? {
           ...existing,
@@ -327,25 +358,51 @@ export default function Leads() {
   }
 
   async function onReschedule() {
-    if (!selected || !reschedDate) return toast('Pick a follow-up date');
+    if (!selected) return;
+    const minDate = selected.createdAt.slice(0, 10);
+    const check = validateDate(reschedDate, 'Reschedule date', {
+      required: true,
+      minDate,
+      minLabel: showDate(minDate),
+    });
+    setReschedErr(check.error);
+    if (!check.ok) return toast(check.error!);
     const updated = rescheduleFollowUp(selected, reschedDate, reschedNote, selected.assignedEmployeeId);
     await upsertLead(updated);
     setReschedNote('');
+    setReschedErr(undefined);
     toast(`Follow-up rescheduled to ${showDate(reschedDate)}`);
   }
 
   async function onMarkDone() {
     if (!selected) return;
+    const minDate = selected.createdAt.slice(0, 10);
+    const check = validateDate(doneNextDate, 'Next follow-up date', {
+      required: false,
+      minDate,
+      minLabel: showDate(minDate),
+    });
+    setDoneNextErr(check.error);
+    if (!check.ok) return toast(check.error!);
     const updated = markFollowUpDone(selected, doneOutcome, doneNote, doneNextDate, selected.assignedEmployeeId);
     await upsertLead(updated);
     setDoneNote('');
     setDoneNextDate('');
+    setDoneNextErr(undefined);
     toast('Follow-up marked done');
   }
 
   async function onScheduleVisit(e: React.FormEvent) {
     e.preventDefault();
-    if (!selected || !svDate) return toast('Select a site visit date');
+    if (!selected) return;
+    const minDate = selected.createdAt.slice(0, 10);
+    const check = validateDate(svDate, 'Visit date', {
+      required: true,
+      minDate,
+      minLabel: showDate(minDate),
+    });
+    setSvErr(check.error);
+    if (!check.ok) return toast(check.error!);
     const visit: SiteVisit = {
       id: uid(),
       scheduledDate: svDate,
@@ -397,7 +454,7 @@ export default function Leads() {
           <button className="btn" onClick={() => setView('list')}>← Back to Leads</button>
         </div>
 
-        <form onSubmit={saveLeadForm}>
+        <form ref={formRef} onSubmit={saveLeadForm} noValidate>
           <section className="card">
             <h2>Contact details</h2>
             <div className="two-col">
@@ -651,9 +708,26 @@ export default function Leads() {
                   ))}
                 </select>
               </div>
-              <div className="field">
-                <label>Follow-up date</label>
-                <input type="date" value={form.nextFollowUpDate} onChange={(e) => f('nextFollowUpDate')(e.target.value)} />
+              <div className={`field${(submitted || touched.nextFollowUpDate) && !validateDate(form.nextFollowUpDate, 'Follow-up date', { minDate: (editingId ? leads.find((l) => l.id === editingId)?.createdAt.slice(0, 10) : undefined) || today }).ok ? ' has-error' : ''}`}>
+                <label htmlFor="lead-followup-date">Follow-up date</label>
+                <input
+                  id="lead-followup-date"
+                  type="date"
+                  value={form.nextFollowUpDate}
+                  aria-invalid={(submitted || touched.nextFollowUpDate) && !validateDate(form.nextFollowUpDate, 'Follow-up date', { minDate: (editingId ? leads.find((l) => l.id === editingId)?.createdAt.slice(0, 10) : undefined) || today }).ok}
+                  onChange={(e) => f('nextFollowUpDate')(e.target.value)}
+                  onBlur={() => setTouched((prev) => ({ ...prev, nextFollowUpDate: true }))}
+                />
+                {(submitted || touched.nextFollowUpDate) && (
+                  <FieldError
+                    error={
+                      validateDate(form.nextFollowUpDate, 'Follow-up date', {
+                        minDate: (editingId ? leads.find((l) => l.id === editingId)?.createdAt.slice(0, 10) : undefined) || today,
+                        minLabel: showDate((editingId ? leads.find((l) => l.id === editingId)?.createdAt.slice(0, 10) : undefined) || today),
+                      }).error
+                    }
+                  />
+                )}
               </div>
               <div className="field">
                 <label>Lead source</label>
@@ -839,7 +913,28 @@ export default function Leads() {
                 <div style={{ borderTop: '1px solid var(--line)', paddingTop: 10, marginBottom: 12 }}>
                   <div className="small strong" style={{ marginBottom: 6 }}>Reschedule Follow-up</div>
                   <div className="inline-form">
-                    <div className="field"><label>New Date</label><input type="date" value={reschedDate} onChange={(e) => setReschedDate(e.target.value)} /></div>
+                    <div className={`field${reschedErr ? ' has-error' : ''}`}>
+                      <label>New Date</label>
+                      <input
+                        type="date"
+                        value={reschedDate}
+                        aria-invalid={Boolean(reschedErr)}
+                        onChange={(e) => {
+                          setReschedDate(e.target.value);
+                          setReschedErr(undefined);
+                        }}
+                        onBlur={() =>
+                          setReschedErr(
+                            validateDate(reschedDate, 'Reschedule date', {
+                              required: true,
+                              minDate: selected.createdAt.slice(0, 10),
+                              minLabel: showDate(selected.createdAt.slice(0, 10)),
+                            }).error,
+                          )
+                        }
+                      />
+                      <FieldError error={reschedErr} />
+                    </div>
                     <div className="field"><label>Reason / Note</label><input value={reschedNote} onChange={(e) => setReschedNote(e.target.value)} placeholder="Customer asked to call back" /></div>
                     <button className="btn small" onClick={onReschedule}>Reschedule</button>
                   </div>
@@ -858,9 +953,27 @@ export default function Leads() {
                         <option value="Lost">Lost</option>
                       </select>
                     </div>
-                    <div className="field">
+                    <div className={`field${doneNextErr ? ' has-error' : ''}`}>
                       <label>Next Follow-up (optional)</label>
-                      <input type="date" value={doneNextDate} onChange={(e) => setDoneNextDate(e.target.value)} />
+                      <input
+                        type="date"
+                        value={doneNextDate}
+                        aria-invalid={Boolean(doneNextErr)}
+                        onChange={(e) => {
+                          setDoneNextDate(e.target.value);
+                          setDoneNextErr(undefined);
+                        }}
+                        onBlur={() =>
+                          setDoneNextErr(
+                            validateDate(doneNextDate, 'Next follow-up date', {
+                              required: false,
+                              minDate: selected.createdAt.slice(0, 10),
+                              minLabel: showDate(selected.createdAt.slice(0, 10)),
+                            }).error,
+                          )
+                        }
+                      />
+                      <FieldError error={doneNextErr} />
                     </div>
                   </div>
                   <div className="inline-form" style={{ marginTop: 8 }}>
@@ -885,7 +998,28 @@ export default function Leads() {
                 <h2>Site Visits ({selected.siteVisits.length})</h2>
                 <form onSubmit={onScheduleVisit} style={{ marginBottom: 12 }}>
                   <div className="two-col">
-                    <div className="field"><label>Visit Date</label><input type="date" value={svDate} onChange={(e) => setSvDate(e.target.value)} /></div>
+                    <div className={`field${svErr ? ' has-error' : ''}`}>
+                      <label>Visit Date</label>
+                      <input
+                        type="date"
+                        value={svDate}
+                        aria-invalid={Boolean(svErr)}
+                        onChange={(e) => {
+                          setSvDate(e.target.value);
+                          setSvErr(undefined);
+                        }}
+                        onBlur={() =>
+                          setSvErr(
+                            validateDate(svDate, 'Visit date', {
+                              required: true,
+                              minDate: selected.createdAt.slice(0, 10),
+                              minLabel: showDate(selected.createdAt.slice(0, 10)),
+                            }).error,
+                          )
+                        }
+                      />
+                      <FieldError error={svErr} />
+                    </div>
                     <div className="field"><label>Time</label><input type="time" value={svTime} onChange={(e) => setSvTime(e.target.value)} /></div>
                     <div className="field">
                       <label>Site Engineer</label>

@@ -3,11 +3,19 @@ import assert from 'node:assert/strict';
 import {
   applyInventoryDelta,
   availableStock,
+  buildDashboardAnalytics,
+  buildDashboardData,
   buildPartyFromLead,
   buildReportsSummary,
   collectNotifications,
+  collectSavedParties,
+  createQuoteRevision,
+  filterSavedParties,
   followUpUrgency,
+  getLatestRevisionQuotes,
+  getQuoteRevisionChain,
   isLowStock,
+  isQuoteReadOnly,
   markFollowUpDone,
   quotePaymentSummary,
   reconcileQuoteStockReservation,
@@ -15,6 +23,7 @@ import {
   rescheduleFollowUp,
   searchWorkspace,
 } from '../src/lib/operations.ts';
+import { validateQuoteForAction } from '../src/lib/validation.ts';
 import { validateBackupPayload } from '../src/services/storage.ts';
 
 const sampleQuote = {
@@ -320,4 +329,160 @@ test('reconcileQuoteStockReservation reserves on Approved and releases on partia
   assert.deepEqual(r3.nextReservedByCat, {});
   assert.equal(r3.updatedInventory[0].reservedQty, 0);
   assert.equal(availableStock(r3.updatedInventory[0]), 9);
+});
+
+test('buildDashboardData computes consistent KPIs and sorted operational lists dynamically', () => {
+  const leads = [
+    { id: 'l1', customerName: 'Beta', mobile: '9999999991', alternateMobile: '', email: '', address: '', city: 'Kanpur', district: 'Kanpur Nagar', state: 'Uttar Pradesh', pincode: '', source: 'Call', requirementNotes: '', nextFollowUpDate: '2026-12-17', followUpLogs: [], siteVisits: [], status: 'Follow-Up Scheduled', createdAt: '', updatedAt: '' },
+    { id: 'l2', customerName: 'Alpha', mobile: '9999999992', alternateMobile: '', email: '', address: '', city: 'Lucknow', district: 'Lucknow', state: 'Uttar Pradesh', pincode: '', source: 'Call', requirementNotes: '', nextFollowUpDate: '2026-12-15', followUpLogs: [], siteVisits: [], status: 'New', createdAt: '', updatedAt: '' },
+    { id: 'l3', customerName: 'Won Lead', mobile: '9999999993', alternateMobile: '', email: '', address: '', city: 'Varanasi', district: 'Varanasi', state: 'Uttar Pradesh', pincode: '', source: 'Call', requirementNotes: '', nextFollowUpDate: '2026-12-15', followUpLogs: [], siteVisits: [], status: 'Won', createdAt: '', updatedAt: '' },
+  ];
+  const quotes = [
+    sampleQuote, // total = 2 * 5000 * 1.18 = 11800
+    { ...sampleQuote, id: 'q2', number: 'Q-0002', status: 'Rejected' }, // excluded
+  ];
+  const payments = [{ id: 'p1', quoteId: 'q1', customerName: 'Sharma Electricals', amount: 1800, date: '2026-12-16', mode: 'UPI', reference: '', milestone: 'Advance', notes: '', createdAt: '' }];
+  const inventory = [
+    { id: 'i1', cat: 'MCB-16A', name: 'MCB 16A', unit: 'Nos', stockQty: 4, reservedQty: 2, reorderLevel: 5, unitPrice: 200, updatedAt: '' },
+    { id: 'i2', cat: 'MCCB-100', name: 'MCCB 100A', unit: 'Nos', stockQty: 1, reservedQty: 0, reorderLevel: 3, unitPrice: 4000, updatedAt: '' },
+    { id: 'i3', cat: 'CAB-4C', name: 'Cable 4C', unit: 'Mtr', stockQty: 50, reservedQty: 0, reorderLevel: 10, unitPrice: 120, updatedAt: '' },
+  ];
+  const complaints = [
+    { id: 'c1', ticketNo: 'CMP-1', customerName: 'A', mobile: '', category: 'Delivery delay', description: '', priority: 'Medium', status: 'Open', createdAt: '2026-12-10T00:00:00Z', updatedAt: '' },
+    { id: 'c2', ticketNo: 'CMP-2', customerName: 'B', mobile: '', category: 'Panel tripping', description: '', priority: 'Critical', status: 'In Progress', createdAt: '2026-12-11T00:00:00Z', updatedAt: '' },
+    { id: 'c3', ticketNo: 'CMP-3', customerName: 'C', mobile: '', category: 'Closed item', description: '', priority: 'High', status: 'Resolved', createdAt: '2026-12-12T00:00:00Z', updatedAt: '' },
+  ];
+
+  const dash = buildDashboardData({ leads, quotes, payments, inventory, complaints }, '2026-12-17');
+  assert.deepEqual(dash.dueFollowUps.map((x) => [x.lead.id, x.urgency]), [['l2', 'overdue'], ['l1', 'today']]);
+  assert.equal(dash.pendingPayments.length, 1);
+  assert.equal(dash.totalPendingAmount, 10000);
+  assert.deepEqual(dash.lowStock.map((i) => i.id), ['i2', 'i1']);
+  assert.deepEqual(dash.openComplaints.map((c) => c.id), ['c2', 'c1']);
+
+  const analytics = buildDashboardAnalytics({ leads, quotes, payments, inventory, complaints }, '2026-12-17');
+  assert.equal(analytics.dailyTrend.length, 7);
+  assert.equal(analytics.dailyTrend[6].date, '2026-12-17');
+  assert.equal(analytics.dailyTrend[5].collected, 1800);
+  assert.deepEqual(analytics.receivables, { collected: 1800, pending: 10000, collectionRatePct: 15 });
+  assert.deepEqual(analytics.stockHealth, { healthy: 1, low: 2, outOfStock: 0, total: 3 });
+  assert.deepEqual(analytics.complaintPriority, { critical: 1, high: 0, medium: 1, low: 0, total: 2 });
+  assert.deepEqual(analytics.leadBreakdown, { overdue: 1, today: 1, upcoming: 0, closed: 1 });
+});
+
+test('quote revisions chain R0 -> R1 -> R2, lock earlier revisions, and count only latest in reports/payments/dashboard', () => {
+  const baseQ = {
+    ...sampleQuote,
+    id: 'q2',
+    number: 'Q-0002',
+    status: 'Approved',
+    items: [
+      { id: 'sec1', kind: 'section', cat: '', desc: 'Incomer', brand: '', listId: '', mrp: 0, qty: 0, disc: 0 },
+      { id: 'i1', cat: 'DN1-100D', desc: 'MCCB 100A 4P', brand: 'L&T', listId: 'lt', mrp: 10000, qty: 2, disc: 50 }, // 10,000 + 18% GST = 11,800
+    ],
+  };
+
+  const { nextQuote: r1, supersededPrev: r0After } = createQuoteRevision(baseQ, [baseQ], '2026-12-11T00:00:00Z', '2026-12-11');
+  assert.equal(r1.number, 'Q-0002 R1');
+  assert.equal(r1.revisionNo, 1);
+  assert.equal(r1.parentQuoteId, 'q2');
+  assert.equal(r0After.supersededByQuoteId, r1.id);
+
+  // Add second item in R1: +5,900 incl GST -> R1 grand = 17,700
+  const r1Edited = {
+    ...r1,
+    status: 'Approved',
+    items: [
+      ...r1.items,
+      { id: 'i2', cat: 'DN1-63D', desc: 'MCCB 63A', brand: 'L&T', listId: 'lt', mrp: 5000, qty: 1, disc: 0 }, // 5,000 * 1.18 = 5,900
+    ],
+  };
+  const { nextQuote: r2Draft, supersededPrev: r1After } = createQuoteRevision(r1Edited, [r0After, r1Edited], '2026-12-12T00:00:00Z', '2026-12-12');
+  assert.equal(r2Draft.number, 'Q-0002 R2');
+  assert.equal(r2Draft.revisionNo, 2);
+  const r2 = { ...r2Draft, status: 'Approved' };
+
+  const allQuotes = [r0After, r1After, r2];
+  assert.equal(isQuoteReadOnly(r0After, allQuotes), true);
+  assert.equal(isQuoteReadOnly(r1After, allQuotes), true);
+  assert.equal(isQuoteReadOnly(r2, allQuotes), false);
+  assert.deepEqual(getQuoteRevisionChain('q2', allQuotes).map((q) => q.number), ['Q-0002', 'Q-0002 R1', 'Q-0002 R2']);
+  assert.deepEqual(getLatestRevisionQuotes(allQuotes).map((q) => q.id), [r2.id]);
+
+  // Payment remains linked to original R0 quoteId (`q2`), credited to latest revision R2
+  const payments = [{ id: 'p1', quoteId: 'q2', amount: 5000, date: '2026-12-11', mode: 'UPI', reference: 'TXN1', notes: '', createdAt: '' }];
+  const r2PaySummary = quotePaymentSummary(r2, payments, allQuotes);
+  assert.equal(r2PaySummary.orderTotal, 17700);
+  assert.equal(r2PaySummary.totalPaid, 5000);
+  assert.equal(r2PaySummary.balanceDue, 12700);
+
+  const report = buildReportsSummary({ quotes: allQuotes, leads: [], payments, dispatches: [], inventory: [], complaints: [], employees: [] }, '2026-12-12');
+  assert.equal(report.approvedValue, 17700); // not R0 + R1 + R2
+  assert.equal(report.totalReceivable, 12700);
+  assert.equal(report.totalCollected, 5000);
+
+  const dash = buildDashboardData({ leads: [], quotes: allQuotes, payments, inventory: [], complaints: [] }, '2026-12-12');
+  assert.equal(dash.pendingPayments.length, 1);
+  assert.equal(dash.pendingPayments[0].quote.id, r2.id);
+  assert.equal(dash.totalPendingAmount, 12700);
+
+  // Stock reservation skips section rows & superseded revisions
+  const inv = [{ id: 'inv1', cat: 'DN1-100D', name: 'MCCB', unit: 'Nos', stockQty: 10, reservedQty: 0, reorderLevel: 2, unitPrice: 5000, updatedAt: '' }];
+  const resSuperseded = reconcileQuoteStockReservation(r0After, undefined, [], inv, '2026-12-12T00:00:00Z');
+  assert.equal(resSuperseded.updatedInventory.length, 0);
+  const resLatest = reconcileQuoteStockReservation(r2, undefined, [], inv, '2026-12-12T00:00:00Z');
+  assert.equal(resLatest.updatedInventory[0].reservedQty, 2);
+});
+
+test('collectSavedParties deduplicates parties from quotes/leads and filters by name or mobile', () => {
+  const leads = [
+    { id: 'l1', customerName: 'Alpha Panels Pvt Ltd', mobile: '9876543210', email: '', city: 'Lucknow', district: 'Lucknow', state: 'Uttar Pradesh', pincode: '226001', address: 'Plot 5', country: 'IN', source: 'Call', status: 'New', assignedTo: '', nextFollowUpDate: '', notes: '', followUpLogs: [], createdAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z' },
+  ];
+  const quotes = [
+    { ...sampleQuote, id: 'q1', party: { name: 'Alpha Panels Pvt Ltd', mobile: '9876543210', address: 'Plot 5, Gomti Nagar', gstin: '09ABCDE1234F1Z5' }, updatedAt: '2026-12-12T00:00:00Z' },
+    { ...sampleQuote, id: 'q2', party: { name: 'Beta Switchgear', mobile: '9123456789', address: 'Noida', gstin: '' }, updatedAt: '2026-12-11T00:00:00Z' },
+  ];
+  const saved = collectSavedParties(quotes, leads);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].gstin, '09ABCDE1234F1Z5');
+  assert.deepEqual(filterSavedParties(saved, '9123').map((p) => p.name), ['Beta Switchgear']);
+  assert.deepEqual(filterSavedParties(saved, 'alpha').map((p) => p.mobile), ['9876543210']);
+});
+
+test('validateQuoteForAction permits section headings without affecting product checks & validateBackupPayload preserves new fields', () => {
+  const sectionOnly = {
+    ...sampleQuote,
+    items: [{ id: 's1', kind: 'section', cat: '', desc: 'Incomer', brand: '', listId: '', mrp: 0, qty: 0, disc: 0 }],
+  };
+  assert.ok(validateQuoteForAction(sectionOnly, 'save').items);
+
+  const validWithSections = {
+    ...sampleQuote,
+    revisionGroupId: 'q1',
+    revisionNo: 1,
+    parentQuoteId: 'q0',
+    validUntil: '2026-12-25',
+    terms: 'Custom quote terms',
+    taxType: 'CGST_SGST',
+    items: [
+      { id: 's1', kind: 'section', cat: '', desc: 'Incomer', brand: '', listId: '', mrp: 0, qty: 0, disc: 0 },
+      ...sampleQuote.items.map((it) => ({ ...it, hsn: '8536', unit: 'Nos' })),
+    ],
+  };
+  assert.deepEqual(validateQuoteForAction(validWithSections, 'save'), {});
+
+  const backup = validateBackupPayload({
+    dbName: 'quotedesk',
+    version: 1,
+    exportedAt: '2026-12-17T00:00:00Z',
+    stores: {
+      quotes: [{ key: validWithSections.id, value: validWithSections }],
+    },
+  });
+  assert.equal(backup.ok, true);
+  if (backup.ok) {
+    assert.equal(backup.backup.stores.quotes[0].value.revisionNo, 1);
+    assert.equal(backup.backup.stores.quotes[0].value.items[0].kind, 'section');
+    assert.equal(backup.backup.stores.quotes[0].value.items[1].hsn, '8536');
+  }
 });

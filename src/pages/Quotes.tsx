@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../AppContext';
+import { PdfPreviewModal } from '../components/PdfPreviewModal';
 import { inr, showDate, todayISO, uid } from '../lib/format';
-import { quotePaymentSummary } from '../lib/operations';
+import { isQuoteReadOnly, quotePaymentSummary } from '../lib/operations';
 import { quoteTotals } from '../lib/pricing';
+import { validateQuoteForAction } from '../lib/validation';
+import type { Quote } from '../types';
 
 const STATUS_BADGE: Record<string, string> = {
   Draft: 'gray',
@@ -16,6 +19,7 @@ const STATUS_BADGE: Record<string, string> = {
 export default function Quotes() {
   const { quotes, payments, profile, removeQuote, upsertQuote, takeQuoteNumber, toast } = useApp();
   const [search, setSearch] = useState('');
+  const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
   const nav = useNavigate();
 
   const list = useMemo(() => {
@@ -35,6 +39,11 @@ export default function Quotes() {
       number: await takeQuoteNumber(),
       date: todayISO(),
       status: 'Draft' as const,
+      revisionGroupId: undefined,
+      revisionNo: undefined,
+      parentQuoteId: undefined,
+      supersededByQuoteId: undefined,
+      reservedByCat: undefined,
       createdAt: now,
       updatedAt: now,
     };
@@ -66,10 +75,15 @@ export default function Quotes() {
               <tbody>
                 {list.map((q) => {
                   const st = q.status ?? 'Draft';
-                  const pay = quotePaymentSummary(q, payments);
+                  const pay = quotePaymentSummary(q, payments, quotes);
+                  const superseded = isQuoteReadOnly(q, quotes);
+                  const itemCount = q.items.filter((i) => i.kind !== 'section').length;
                   return (
                     <tr key={q.id}>
-                      <td><Link to={'/quotes/' + q.id} className="cat">{q.number}</Link></td>
+                      <td>
+                        <Link to={'/quotes/' + q.id} className="cat">{q.number}</Link>
+                        {superseded && <div><span className="badge gray">Superseded</span></div>}
+                      </td>
                       <td className="nowrap">{showDate(q.date)}</td>
                       <td>{q.party.name || <span className="muted">–</span>}<div className="desc">{q.party.mobile}</div></td>
                       <td><span className={`badge ${STATUS_BADGE[st] ?? 'gray'}`}>{st}</span></td>
@@ -78,12 +92,16 @@ export default function Quotes() {
                           {pay.status}
                         </span>
                       </td>
-                      <td className="r">{q.items.length}</td>
+                      <td className="r">{itemCount}</td>
                       <td className="r nowrap strong">{inr(quoteTotals(q).grand)}</td>
                       <td className="row-actions">
-                        <button className="btn small" onClick={async () => {
-                          const { downloadQuotePdf } = await import('../lib/pdf');
-                          downloadQuotePdf(q, profile);
+                        <button className="btn small" onClick={() => {
+                          const errs = validateQuoteForAction(q);
+                          const firstErr = Object.values(errs)[0];
+                          if (firstErr) {
+                            return toast(`Fix quotation ${q.number || ''} before exporting PDF: ${firstErr}`);
+                          }
+                          setPreviewQuote(q);
                         }}>PDF</button>
                         <button className="btn small" onClick={() => duplicate(q.id)}>Copy</button>
                         <button className="btn small danger" onClick={() => {
@@ -98,6 +116,9 @@ export default function Quotes() {
           </div>
         )}
       </div>
+      {previewQuote && (
+        <PdfPreviewModal quote={previewQuote} profile={profile} onClose={() => setPreviewQuote(null)} />
+      )}
     </div>
   );
 }

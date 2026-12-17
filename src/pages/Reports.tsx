@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import { inr, showDate, todayISO } from '../lib/format';
-import { availableStock, buildReportsSummary, followUpUrgency, isLowStock, quotePaymentSummary } from '../lib/operations';
+import { availableStock, buildReportsSummary, followUpUrgency, getLatestRevisionQuotes, isLowStock, quotePaymentSummary } from '../lib/operations';
 
 export default function Reports() {
   const { leads, quotes, payments, inventory, dispatches, complaints, employees } = useApp();
@@ -24,8 +24,8 @@ export default function Reports() {
 
   const receivableQuotes = useMemo(
     () =>
-      quotes
-        .map((q) => ({ quote: q, summary: quotePaymentSummary(q, payments) }))
+      getLatestRevisionQuotes(quotes)
+        .map((q) => ({ quote: q, summary: quotePaymentSummary(q, payments, quotes) }))
         .filter((x) => x.summary.balanceDue > 0),
     [quotes, payments],
   );

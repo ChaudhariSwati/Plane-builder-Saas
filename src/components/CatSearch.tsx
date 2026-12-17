@@ -98,7 +98,19 @@ export default function CatSearch({ onAdd }: Props) {
               onMouseEnter={() => setActive(i)}
             >
               <span className="s-cat">{h.row[0]}</span>
-              <span className="s-desc">{h.row[1]}<em>{h.list.brand}</em></span>
+              <span className="s-desc">
+                {h.row[1]}
+                <em>
+                  {[
+                    h.list.brand,
+                    h.row[3]?.a != null ? `${h.row[3].a}A` : '',
+                    h.row[3]?.p != null ? `${h.row[3].p}P` : '',
+                    h.row[3]?.k != null ? `${h.row[3].k}kA` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </em>
+              </span>
               <span className="s-mrp">{inr(h.row[2])}</span>
             </li>
           ))}

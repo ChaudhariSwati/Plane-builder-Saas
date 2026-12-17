@@ -1,4 +1,4 @@
-import type { PriceListMeta, PriceRow, ProductAttrs, Quote, QuoteItem, SearchHit } from '../types';
+import type { PriceListMeta, PriceRow, ProductAttrs, Quote, QuoteItem, QuoteTaxType, SearchHit } from '../types';
 import { catKey, round2 } from './format';
 
 /** Filters a user can pick in the product finder. Empty / undefined = any. */
@@ -688,10 +688,76 @@ export class PriceIndex {
 }
 
 export function lineTotals(it: QuoteItem) {
+  if (it.kind === 'section') {
+    return { netRate: 0, amount: 0, mrpTotal: 0 };
+  }
   const netRate = round2(it.mrp * (1 - it.disc / 100));
   const amount = round2(netRate * it.qty);
   const mrpTotal = round2(it.mrp * it.qty);
   return { netRate, amount, mrpTotal };
+}
+
+/** Appends missing rating (A), poles (P), and breaking capacity (kA) to a catalogue description. */
+export function formatCatalogueDescription(
+  desc: string,
+  attrs?: ProductAttrs,
+  suffix?: string,
+): string {
+  const base = desc.trim();
+  const specs: string[] = [];
+  if (attrs?.a != null && !new RegExp(`\\b${attrs.a}\\s*(a|amp|amps)\\b`, 'i').test(base)) {
+    specs.push(`${attrs.a}A`);
+  }
+  if (
+    attrs?.p != null &&
+    !new RegExp(`\\b${attrs.p}\\s*(p|pole|poles)\\b`, 'i').test(base)
+  ) {
+    specs.push(`${attrs.p}P`);
+  }
+  if (attrs?.k != null && !new RegExp(`\\b${attrs.k}\\s*ka\\b`, 'i').test(base)) {
+    specs.push(`${attrs.k}kA`);
+  }
+  const parts = [base];
+  if (specs.length) parts.push(`(${specs.join(', ')})`);
+  if (suffix) parts.push(`(suffix ${suffix})`);
+  return parts.filter(Boolean).join(' ');
+}
+
+const VALID_GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+/** Returns the 2-digit GST state code when GSTIN is a valid 15-character GSTIN. */
+export function getGstinStateCode(gstin?: string): string | null {
+  const upper = (gstin ?? '').trim().toUpperCase();
+  if (!VALID_GSTIN_RE.test(upper)) return null;
+  return upper.slice(0, 2);
+}
+
+/** Resolves CGST+SGST vs IGST automatically from company/party GSTINs when both exist, else uses quote setting. */
+export function resolveQuoteTaxType(
+  q: Pick<Quote, 'party' | 'taxType'>,
+  companyGstin?: string,
+): {
+  taxType: QuoteTaxType;
+  isAuto: boolean;
+  companyState: string | null;
+  partyState: string | null;
+} {
+  const companyState = getGstinStateCode(companyGstin);
+  const partyState = getGstinStateCode(q.party?.gstin);
+  if (companyState && partyState) {
+    return {
+      taxType: companyState === partyState ? 'cgst_sgst' : 'igst',
+      isAuto: true,
+      companyState,
+      partyState,
+    };
+  }
+  return {
+    taxType: q.taxType ?? 'cgst_sgst',
+    isAuto: false,
+    companyState,
+    partyState,
+  };
 }
 
 export function quoteTotals(q: Quote) {
@@ -707,4 +773,47 @@ export function quoteTotals(q: Quote) {
   const discount = round2(mrpTotal - net);
   const gst = round2((net * q.gstRate) / 100);
   return { mrpTotal, discount, net, gst, grand: round2(net + gst) };
+}
+
+/** Computes quote totals plus CGST+SGST / IGST breakdown without altering legacy grand totals. */
+export function quoteTaxBreakdown(q: Quote, companyGstin?: string) {
+  const base = quoteTotals(q);
+  const resolved = resolveQuoteTaxType(q, companyGstin);
+  if (q.gstRate <= 0 || base.gst <= 0) {
+    return {
+      ...base,
+      ...resolved,
+      cgstRate: 0,
+      sgstRate: 0,
+      igstRate: 0,
+      cgst: 0,
+      sgst: 0,
+      igst: 0,
+    };
+  }
+  if (resolved.taxType === 'igst') {
+    return {
+      ...base,
+      ...resolved,
+      cgstRate: 0,
+      sgstRate: 0,
+      igstRate: q.gstRate,
+      cgst: 0,
+      sgst: 0,
+      igst: base.gst,
+    };
+  }
+  const cgst = round2(base.gst / 2);
+  const sgst = round2(base.gst - cgst);
+  const halfRate = round2(q.gstRate / 2);
+  return {
+    ...base,
+    ...resolved,
+    cgstRate: halfRate,
+    sgstRate: halfRate,
+    igstRate: 0,
+    cgst,
+    sgst,
+    igst: 0,
+  };
 }

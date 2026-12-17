@@ -22,6 +22,14 @@ export const todayISO = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+/** YYYY-MM-DD + N calendar days -> YYYY-MM-DD */
+export const addDaysISO = (iso: string, days: number): string => {
+  const parts = iso.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return iso;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return d.toISOString().slice(0, 10);
+};
+
 /** YYYY-MM-DD -> DD-MM-YYYY */
 export const showDate = (iso: string) => {
   const [y, m, d] = iso.split('-');

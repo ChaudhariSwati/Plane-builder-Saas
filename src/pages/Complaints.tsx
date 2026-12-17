@@ -1,6 +1,14 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
-import { num, uid } from '../lib/format';
+import { FieldError } from '../components/FieldError';
+import { uid } from '../lib/format';
+import {
+  focusFirstError,
+  normalizeIndianMobile,
+  validateMobile,
+  validateQuantity,
+  validateText,
+} from '../lib/validation';
 import type { Complaint, ComplaintPriority, ComplaintStatus, DispatchLine } from '../types';
 
 const STATUS_COLOR: Record<ComplaintStatus, string> = {
@@ -41,8 +49,30 @@ export default function Complaints() {
 
   const [spareCat, setSpareCat] = useState('');
   const [spareQty, setSpareQty] = useState('1');
+  const [spareQtyErr, setSpareQtyErr] = useState<string | undefined>();
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const empName = (id?: string) => employees.find((e) => e.id === id)?.name || 'Unassigned';
+
+  const errors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const nameRes = validateText(customerName, 'Customer Name', { required: true, maxLength: 120 });
+    if (!nameRes.ok) errs.customerName = nameRes.error!;
+    const mobRes = validateMobile(mobile, { required: true, label: 'Mobile' });
+    if (!mobRes.ok) errs.mobile = mobRes.error!;
+    const addrRes = validateText(siteAddress, 'Site Address', { required: false, maxLength: 300 });
+    if (!addrRes.ok) errs.siteAddress = addrRes.error!;
+    const descRes = validateText(description, 'Issue Description', { required: true, maxLength: 500 });
+    if (!descRes.ok) errs.description = descRes.error!;
+    const resRes = validateText(resolutionNotes, 'Resolution Notes', { required: false, maxLength: 500 });
+    if (!resRes.ok) errs.resolutionNotes = resRes.error!;
+    return errs;
+  }, [customerName, mobile, siteAddress, description, resolutionNotes]);
+
+  const showErr = (k: string) => (submitted || touched[k] ? errors[k] : undefined);
+  const touch = (k: string) => setTouched((prev) => ({ ...prev, [k]: true }));
 
   function resetForm() {
     setEditingId(null);
@@ -58,6 +88,9 @@ export default function Complaints() {
     setDescription('');
     setResolutionNotes('');
     setSparesUsed([]);
+    setTouched({});
+    setSubmitted(false);
+    setSpareQtyErr(undefined);
   }
 
   function loadEdit(c: Complaint) {
@@ -74,10 +107,16 @@ export default function Complaints() {
     setDescription(c.description);
     setResolutionNotes(c.resolutionNotes);
     setSparesUsed(structuredClone(c.sparesUsed));
+    setTouched({});
+    setSubmitted(false);
+    setSpareQtyErr(undefined);
   }
 
   function addSpare() {
     if (!spareCat.trim()) return toast('Select or enter a spare part Cat No.');
+    const qtyRes = validateQuantity(spareQty, 'Spare qty', { allowZero: false });
+    setSpareQtyErr(qtyRes.error);
+    if (!qtyRes.ok) return toast(qtyRes.error!);
     const inv = inventory.find((i) => i.cat.toUpperCase() === spareCat.trim().toUpperCase());
     setSparesUsed((prev) => [
       ...prev,
@@ -86,17 +125,21 @@ export default function Complaints() {
         inventoryItemId: inv?.id,
         cat: spareCat.trim().toUpperCase(),
         desc: inv?.name || 'Replacement spare',
-        qty: Math.max(1, num(spareQty)),
+        qty: qtyRes.value,
       },
     ]);
     setSpareCat('');
     setSpareQty('1');
+    setSpareQtyErr(undefined);
   }
 
   async function saveComplaint(e: React.FormEvent) {
     e.preventDefault();
-    if (!customerName.trim() || !mobile.trim() || !description.trim()) {
-      return toast('Customer name, mobile, and issue description are required');
+    setSubmitted(true);
+    const first = Object.values(errors)[0];
+    if (first) {
+      requestAnimationFrame(() => focusFirstError(formRef.current));
+      return toast(first);
     }
     const now = new Date().toISOString();
     const existing = editingId ? complaints.find((c) => c.id === editingId) : undefined;
@@ -108,7 +151,7 @@ export default function Complaints() {
       id: existing?.id ?? uid(),
       ticketNo,
       customerName: customerName.trim(),
-      mobile: mobile.trim(),
+      mobile: normalizeIndianMobile(mobile),
       siteAddress: siteAddress.trim(),
       quoteId: quoteId || undefined,
       dispatchId: dispatchId || undefined,
@@ -143,15 +186,27 @@ export default function Complaints() {
 
       <section className="card">
         <h2>{editingId ? 'Update Ticket' : 'Log New Complaint'}</h2>
-        <form onSubmit={saveComplaint}>
+        <form ref={formRef} onSubmit={saveComplaint} noValidate>
           <div className="two-col">
-            <div className="field">
+            <div className={`field${showErr('customerName') ? ' has-error' : ''}`}>
               <label>Customer Name <span className="req">*</span></label>
-              <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
+              <input value={customerName} aria-invalid={Boolean(showErr('customerName'))} onChange={(e) => setCustomerName(e.target.value)} onBlur={() => touch('customerName')} />
+              <FieldError error={showErr('customerName')} />
             </div>
-            <div className="field">
+            <div className={`field${showErr('mobile') ? ' has-error' : ''}`}>
               <label>Mobile <span className="req">*</span></label>
-              <input value={mobile} inputMode="tel" onChange={(e) => setMobile(e.target.value)} />
+              <input
+                value={mobile}
+                inputMode="tel"
+                aria-invalid={Boolean(showErr('mobile'))}
+                onChange={(e) => setMobile(e.target.value)}
+                onBlur={() => {
+                  touch('mobile');
+                  if (mobile.trim()) setMobile(normalizeIndianMobile(mobile));
+                }}
+                placeholder="10-digit mobile"
+              />
+              <FieldError error={showErr('mobile')} />
             </div>
             <div className="field">
               <label>Linked Quotation (optional)</label>
@@ -178,9 +233,10 @@ export default function Complaints() {
                 {dispatches.map((d) => <option key={d.id} value={d.id}>{d.challanNo} — {d.customerName}</option>)}
               </select>
             </div>
-            <div className="field full-span">
+            <div className={`field full-span${showErr('siteAddress') ? ' has-error' : ''}`}>
               <label>Site Address</label>
-              <input value={siteAddress} onChange={(e) => setSiteAddress(e.target.value)} />
+              <input value={siteAddress} aria-invalid={Boolean(showErr('siteAddress'))} onChange={(e) => setSiteAddress(e.target.value)} onBlur={() => touch('siteAddress')} />
+              <FieldError error={showErr('siteAddress')} />
             </div>
             <div className="field">
               <label>Issue Category</label>
@@ -217,13 +273,15 @@ export default function Complaints() {
                 {Object.keys(STATUS_COLOR).map((st) => <option key={st} value={st}>{st}</option>)}
               </select>
             </div>
-            <div className="field full-span">
+            <div className={`field full-span${showErr('description') ? ' has-error' : ''}`}>
               <label>Issue Description <span className="req">*</span></label>
-              <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
+              <textarea rows={2} value={description} aria-invalid={Boolean(showErr('description'))} onChange={(e) => setDescription(e.target.value)} onBlur={() => touch('description')} />
+              <FieldError error={showErr('description')} />
             </div>
-            <div className="field full-span">
+            <div className={`field full-span${showErr('resolutionNotes') ? ' has-error' : ''}`}>
               <label>Resolution Notes</label>
-              <textarea rows={2} value={resolutionNotes} onChange={(e) => setResolutionNotes(e.target.value)} placeholder="Root cause & action taken" />
+              <textarea rows={2} value={resolutionNotes} aria-invalid={Boolean(showErr('resolutionNotes'))} onChange={(e) => setResolutionNotes(e.target.value)} onBlur={() => touch('resolutionNotes')} placeholder="Root cause & action taken" />
+              <FieldError error={showErr('resolutionNotes')} />
             </div>
           </div>
 
@@ -241,8 +299,20 @@ export default function Complaints() {
                   {inventory.map((i) => <option key={i.id} value={i.cat}>{i.name} ({i.stockQty} {i.unit})</option>)}
                 </datalist>
               </div>
-              <div className="field" style={{ maxWidth: 90 }}>
-                <input type="number" min={1} value={spareQty} onChange={(e) => setSpareQty(e.target.value)} />
+              <div className={`field${spareQtyErr ? ' has-error' : ''}`} style={{ maxWidth: 110 }}>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={spareQty}
+                  aria-invalid={Boolean(spareQtyErr)}
+                  onChange={(e) => {
+                    setSpareQty(e.target.value);
+                    setSpareQtyErr(undefined);
+                  }}
+                  onBlur={() => setSpareQtyErr(validateQuantity(spareQty, 'Spare qty', { allowZero: false }).error)}
+                />
+                <FieldError error={spareQtyErr} />
               </div>
               <button type="button" className="btn small" onClick={addSpare}>+ Add Spare</button>
             </div>

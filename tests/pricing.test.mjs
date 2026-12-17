@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PriceIndex, editDistance, lineTotals, parseQuery, quoteTotals } from '../src/lib/pricing.ts';
+import {
+  PriceIndex,
+  editDistance,
+  formatCatalogueDescription,
+  lineTotals,
+  parseQuery,
+  quoteTaxBreakdown,
+  quoteTotals,
+} from '../src/lib/pricing.ts';
+import { addDaysISO, round2 } from '../src/lib/format.ts';
 
 const ltMeta = {
   id: 'lt-test',
@@ -235,4 +244,65 @@ test('performance: searchDetails and facets complete under 50 ms on 15,000 items
   assert.ok(fac.category.size > 0);
   assert.ok(tSearch < 50, `Expected search < 50 ms, got ${tSearch.toFixed(2)} ms`);
   assert.ok(tFacets < 50, `Expected facets < 50 ms, got ${tFacets.toFixed(2)} ms`);
+});
+
+test('formatCatalogueDescription appends missing rating, poles, and kA without duplicating existing specs', () => {
+  assert.equal(
+    formatCatalogueDescription('3 Pole Power Contactors · 20 1NC', { c: 'Contactor', a: 20, p: 3 }),
+    '3 Pole Power Contactors · 20 1NC (20A)',
+  );
+  assert.equal(
+    formatCatalogueDescription('Power Contactor', { c: 'Contactor', a: 20, p: 3 }),
+    'Power Contactor (20A, 3P)',
+  );
+  assert.equal(
+    formatCatalogueDescription('MCCB 100A 4P 36kA', { c: 'MCCB', a: 100, p: 4, k: 36 }),
+    'MCCB 100A 4P 36kA',
+  );
+  assert.equal(
+    formatCatalogueDescription('MCCB DN1', { c: 'MCCB', a: 100, p: 4, k: 36 }, 'B000'),
+    'MCCB DN1 (100A, 4P, 36kA) (suffix B000)',
+  );
+});
+
+test('quoteTaxBreakdown auto-detects CGST+SGST vs IGST from GSTINs, allows manual split when missing, and keeps old quote totals exact', () => {
+  assert.equal(addDaysISO('2026-12-17', 15), '2027-01-01');
+
+  const legacyQuote = {
+    id: 'old-q',
+    number: 'Q-0010',
+    date: '2026-12-01',
+    party: { name: 'Legacy', mobile: '9876543210', address: 'Lucknow', gstin: '' },
+    items: [{ id: '1', cat: 'C1', desc: 'Item', brand: 'L&T', listId: 'l1', mrp: 100.05, qty: 1, disc: 0 }],
+    gstRate: 18,
+    notes: '',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const baseTotals = quoteTotals(legacyQuote);
+  const intra = quoteTaxBreakdown(legacyQuote, '09ABCDE1234F1Z5');
+  assert.equal(intra.isAuto, false);
+  assert.equal(intra.taxType, 'cgst_sgst');
+  assert.equal(round2(intra.cgst + intra.sgst), baseTotals.gst);
+  assert.equal(intra.grand, baseTotals.grand);
+
+  const manualIgst = quoteTaxBreakdown({ ...legacyQuote, taxType: 'igst' }, '09ABCDE1234F1Z5');
+  assert.equal(manualIgst.taxType, 'igst');
+  assert.equal(manualIgst.igst, baseTotals.gst);
+  assert.equal(manualIgst.grand, baseTotals.grand);
+
+  const sameStateAuto = quoteTaxBreakdown(
+    { ...legacyQuote, party: { ...legacyQuote.party, gstin: '09XYZAB1234C1Z1' } },
+    '09ABCDE1234F1Z5',
+  );
+  assert.equal(sameStateAuto.isAuto, true);
+  assert.equal(sameStateAuto.taxType, 'cgst_sgst');
+
+  const interStateAuto = quoteTaxBreakdown(
+    { ...legacyQuote, party: { ...legacyQuote.party, gstin: '27XYZAB1234C1Z1' } },
+    '09ABCDE1234F1Z5',
+  );
+  assert.equal(interStateAuto.isAuto, true);
+  assert.equal(interStateAuto.taxType, 'igst');
+  assert.equal(interStateAuto.igst, baseTotals.gst);
 });

@@ -1,202 +1,321 @@
-import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../AppContext';
+import {
+  AnimatedNumber,
+  CashflowPipelineChart,
+  HealthDonutChart,
+  KpiSparkline,
+} from '../components/DashboardCharts';
 import { inr, showDate, todayISO } from '../lib/format';
-import { availableStock, followUpUrgency, isLowStock, quotePaymentSummary } from '../lib/operations';
+import {
+  availableStock,
+  buildDashboardAnalytics,
+  buildDashboardData,
+  markFollowUpDone,
+} from '../lib/operations';
 
 export default function Dashboard() {
-  const { leads, quotes, payments, inventory, complaints, employees } = useApp();
-  const today = todayISO();
+  const { leads, quotes, payments, inventory, complaints, employees, upsertLead, toast } = useApp();
+  const nav = useNavigate();
+  const [today, setToday] = useState(() => todayISO());
+
+  useEffect(() => {
+    const refreshDate = () => {
+      const next = todayISO();
+      setToday((prev) => (prev === next ? prev : next));
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') refreshDate();
+    };
+    window.addEventListener('focus', refreshDate);
+    document.addEventListener('visibilitychange', onVis);
+    const id = window.setInterval(refreshDate, 60_000);
+    return () => {
+      window.removeEventListener('focus', refreshDate);
+      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(id);
+    };
+  }, []);
 
   const empName = (id?: string) => employees.find((e) => e.id === id)?.name || 'Unassigned';
 
-  const dueFollowUps = useMemo(
-    () =>
-      leads
-        .map((lead) => ({ lead, urgency: followUpUrgency(lead, today) }))
-        .filter((x) => x.urgency === 'overdue' || x.urgency === 'today')
-        .sort((a, b) => a.lead.nextFollowUpDate.localeCompare(b.lead.nextFollowUpDate)),
-    [leads, today],
+  const { dueFollowUps, pendingPayments, totalPendingAmount, lowStock, openComplaints } = useMemo(
+    () => buildDashboardData({ leads, quotes, payments, inventory, complaints }, today),
+    [leads, quotes, payments, inventory, complaints, today],
   );
 
-  const pendingPayments = useMemo(
-    () =>
-      quotes
-        .map((quote) => ({ quote, summary: quotePaymentSummary(quote, payments) }))
-        .filter((x) => x.summary.balanceDue > 0),
-    [quotes, payments],
+  const analytics = useMemo(
+    () => buildDashboardAnalytics({ leads, quotes, payments, inventory, complaints }, today),
+    [leads, quotes, payments, inventory, complaints, today],
   );
 
-  const lowStock = useMemo(() => inventory.filter(isLowStock), [inventory]);
-
-  const openComplaints = useMemo(
-    () => complaints.filter((c) => c.status !== 'Resolved' && c.status !== 'Closed'),
-    [complaints],
+  const followUpSpark = useMemo(
+    () => analytics.dailyTrend.map((d) => d.followUps),
+    [analytics.dailyTrend],
+  );
+  const paymentSpark = useMemo(
+    () => analytics.dailyTrend.map((d) => d.collected || d.quoted),
+    [analytics.dailyTrend],
+  );
+  const stockSpark = useMemo(
+    () => [analytics.stockHealth.healthy, analytics.stockHealth.low, analytics.stockHealth.outOfStock, lowStock.length],
+    [analytics.stockHealth, lowStock.length],
+  );
+  const complaintSpark = useMemo(
+    () => [
+      analytics.complaintPriority.low,
+      analytics.complaintPriority.medium,
+      analytics.complaintPriority.high,
+      analytics.complaintPriority.critical,
+    ],
+    [analytics.complaintPriority],
   );
 
-  const totalPendingAmt = pendingPayments.reduce((sum, x) => sum + x.summary.balanceDue, 0);
+  async function quickMarkFollowUpDone(leadId: string) {
+    const lead = leads.find((l) => l.id === leadId);
+    if (!lead) return;
+    const updated = markFollowUpDone(lead, 'Done', 'Marked done from Dashboard', '', lead.assignedEmployeeId);
+    await upsertLead(updated);
+    toast(`Follow-up completed for ${lead.customerName}`);
+  }
 
   return (
-    <div>
+    <div className="dash-anim">
       <div className="page-head">
         <div>
-          <div className="breadcrumb">Workspace &gt; Dashboard</div>
           <h1>Operations Dashboard</h1>
-          <p className="muted">Today&apos;s due follow-ups, pending payments, low-stock alerts, and open complaints.</p>
+          <p className="muted" style={{ margin: '4px 0 0' }}>
+            Today&apos;s follow-ups, payments, stock and complaints · Live workspace
+          </p>
         </div>
         <div className="actions" style={{ marginTop: 0 }}>
-          <Link className="btn primary" to="/leads">+ New Lead</Link>
+          <Link className="btn primary" to="/leads?new=1">+ New Lead</Link>
           <Link className="btn" to="/new">+ New Quote</Link>
         </div>
       </div>
 
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <Link className="kpi-card is-link" to="/leads">
           <small>Due Follow-Ups</small>
-          <strong style={{ color: dueFollowUps.length ? 'var(--red)' : 'var(--green)' }}>{dueFollowUps.length}</strong>
+          <div className="kpi-val-row">
+            <strong style={{ color: dueFollowUps.length ? 'var(--red)' : 'var(--green)' }}>
+              <AnimatedNumber value={dueFollowUps.length} />
+            </strong>
+            <KpiSparkline values={followUpSpark} color={dueFollowUps.length ? '#dc2626' : '#047857'} />
+          </div>
           <div className="kpi-sub">Overdue &amp; scheduled today</div>
-        </div>
-        <div className="kpi-card">
+        </Link>
+        <Link className="kpi-card is-link" to="/payments">
           <small>Pending Payments</small>
-          <strong style={{ color: 'var(--brand)' }}>{inr(totalPendingAmt)}</strong>
-          <div className="kpi-sub">{pendingPayments.length} open quote balances</div>
-        </div>
-        <div className="kpi-card">
+          <div className="kpi-val-row">
+            <strong style={{ color: 'var(--brand)' }}>
+              <AnimatedNumber value={totalPendingAmount} formatter={inr} />
+            </strong>
+            <KpiSparkline values={paymentSpark} color="#1d4ed8" />
+          </div>
+          <div className="kpi-sub">
+            {pendingPayments.length} open quote {pendingPayments.length === 1 ? 'balance' : 'balances'}
+          </div>
+        </Link>
+        <Link className="kpi-card is-link" to="/inventory">
           <small>Low Stock Alerts</small>
-          <strong style={{ color: lowStock.length ? '#b45309' : 'var(--green)' }}>{lowStock.length}</strong>
+          <div className="kpi-val-row">
+            <strong style={{ color: lowStock.length ? '#b45309' : 'var(--green)' }}>
+              <AnimatedNumber value={lowStock.length} />
+            </strong>
+            <KpiSparkline values={stockSpark} color={lowStock.length ? '#d97706' : '#047857'} />
+          </div>
           <div className="kpi-sub">Items at or below reorder</div>
-        </div>
-        <div className="kpi-card">
+        </Link>
+        <Link className="kpi-card is-link" to="/complaints">
           <small>Open Complaints</small>
-          <strong style={{ color: openComplaints.length ? 'var(--red)' : 'var(--green)' }}>{openComplaints.length}</strong>
+          <div className="kpi-val-row">
+            <strong style={{ color: openComplaints.length ? 'var(--red)' : 'var(--green)' }}>
+              <AnimatedNumber value={openComplaints.length} />
+            </strong>
+            <KpiSparkline values={complaintSpark} color={openComplaints.length ? '#dc2626' : '#047857'} />
+          </div>
           <div className="kpi-sub">Active service tickets</div>
-        </div>
+        </Link>
       </div>
 
-      <div className="split-view">
-        <section className="card">
-          <div className="page-head" style={{ marginBottom: 10 }}>
-            <h2 style={{ margin: 0 }}>Due Follow-Ups ({dueFollowUps.length})</h2>
+      <div className="dash-charts-grid">
+        <CashflowPipelineChart analytics={analytics} />
+        <HealthDonutChart analytics={analytics} />
+      </div>
+
+      <div className="dash-grid">
+        <section className="dash-card">
+          <div className="dash-card-head">
+            <h2>Due Follow-Ups</h2>
             <Link className="btn small" to="/leads">View all</Link>
           </div>
           {dueFollowUps.length === 0 ? (
             <div className="empty">No follow-ups due today or overdue.</div>
           ) : (
-            <div className="table-wrap">
-              <table className="items">
-                <thead><tr><th>Lead</th><th>Assignee</th><th>Due</th><th></th></tr></thead>
-                <tbody>
-                  {dueFollowUps.map(({ lead, urgency }) => (
-                    <tr key={lead.id}>
-                      <td>
-                        <div className="strong">{lead.customerName}</div>
-                        <div className="desc">{lead.mobile} · {lead.city}</div>
-                      </td>
-                      <td className="small">{empName(lead.assignedEmployeeId)}</td>
-                      <td className="nowrap">
-                        <span className={`badge ${urgency === 'overdue' ? 'red' : 'amber'}`}>
-                          {showDate(lead.nextFollowUpDate)}
-                        </span>
-                      </td>
-                      <td className="row-actions">
-                        <Link className="btn small" to={`/leads?id=${lead.id}`}>Open</Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="dash-list">
+              {dueFollowUps.map(({ lead, urgency }, idx) => (
+                <li
+                  key={lead.id}
+                  className="dash-row clickable"
+                  style={{ animationDelay: `${idx * 45}ms` }}
+                  onClick={() => nav(`/leads?id=${lead.id}`)}
+                >
+                  <div className="dash-row-main">
+                    <div className="dash-row-title">{lead.customerName}</div>
+                    <div className="dash-row-meta">
+                      <span
+                        className={`dash-dot ${urgency === 'overdue' ? 'red pulse' : 'blue'}`}
+                      />
+                      <span>
+                        {[lead.city, empName(lead.assignedEmployeeId), showDate(lead.nextFollowUpDate)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
+                  </div>
+                  <div className={`dash-row-right ${urgency === 'overdue' ? 'danger' : ''}`}>
+                    <span>{urgency === 'overdue' ? 'Overdue' : 'Today'}</span>
+                    <button
+                      type="button"
+                      className="btn small"
+                      title="Mark follow-up done"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void quickMarkFollowUpDone(lead.id);
+                      }}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
 
-        <section className="card">
-          <div className="page-head" style={{ marginBottom: 10 }}>
-            <h2 style={{ margin: 0 }}>Pending Payments ({pendingPayments.length})</h2>
+        <section className="dash-card">
+          <div className="dash-card-head">
+            <h2>Pending Payments</h2>
             <Link className="btn small" to="/payments">Record payment</Link>
           </div>
           {pendingPayments.length === 0 ? (
             <div className="empty">All quotations are settled.</div>
           ) : (
-            <div className="table-wrap">
-              <table className="items">
-                <thead><tr><th>Quote</th><th>Customer</th><th className="r">Balance Due</th><th></th></tr></thead>
-                <tbody>
-                  {pendingPayments.map(({ quote, summary }) => (
-                    <tr key={quote.id}>
-                      <td><Link className="cat" to={`/quotes/${quote.id}`}>{quote.number || 'Draft'}</Link></td>
-                      <td>
-                        <div className="strong">{quote.party.name || '—'}</div>
-                        <span className="badge gray">{quote.status ?? 'Draft'}</span>
-                      </td>
-                      <td className="r nowrap strong">{inr(summary.balanceDue)}</td>
-                      <td className="row-actions">
-                        <Link className="btn small" to="/payments">Pay</Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="dash-list">
+              {pendingPayments.map(({ quote, summary }, idx) => {
+                const paidPct =
+                  summary.orderTotal > 0
+                    ? Math.round((summary.totalPaid / summary.orderTotal) * 100)
+                    : 0;
+                return (
+                  <li
+                    key={quote.id}
+                    className="dash-row clickable"
+                    style={{ animationDelay: `${idx * 45}ms` }}
+                    onClick={() => nav(`/payments?quoteId=${quote.id}`)}
+                  >
+                    <div className="dash-row-main">
+                      <div className="dash-row-title">{quote.number || 'Draft'}</div>
+                      <div className="dash-row-meta">
+                        <span className="dash-dot blue" />
+                        <span>
+                          {quote.party.name || 'Unnamed party'} · {paidPct}% paid
+                        </span>
+                      </div>
+                    </div>
+                    <div className="dash-row-right primary" style={{ flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                      <span>{inr(summary.balanceDue)}</span>
+                      <div className="row-meter" title={`${paidPct}% collected`}>
+                        <div className="meter-fill blue" style={{ width: `${Math.max(4, paidPct)}%` }} />
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </section>
-      </div>
 
-      <div className="split-view">
-        <section className="card">
-          <div className="page-head" style={{ marginBottom: 10 }}>
-            <h2 style={{ margin: 0 }}>Low Stock ({lowStock.length})</h2>
+        <section className="dash-card">
+          <div className="dash-card-head">
+            <h2>Low Stock</h2>
             <Link className="btn small" to="/inventory">Manage stock</Link>
           </div>
           {lowStock.length === 0 ? (
             <div className="empty">All inventory items are above reorder level.</div>
           ) : (
-            <div className="table-wrap">
-              <table className="items">
-                <thead><tr><th>Cat No.</th><th className="r">Available</th><th className="r">Reserved</th><th className="r">Reorder</th></tr></thead>
-                <tbody>
-                  {lowStock.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <div className="cat">{item.cat}</div>
-                        <div className="desc">{item.name}</div>
-                      </td>
-                      <td className="r nowrap strong" style={{ color: 'var(--red)' }}>{availableStock(item)} {item.unit}</td>
-                      <td className="r nowrap muted">{item.reservedQty}</td>
-                      <td className="r nowrap muted">{item.reorderLevel}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="dash-list">
+              {lowStock.map((item, idx) => {
+                const avail = availableStock(item);
+                const dotClass = avail <= 0 ? 'red pulse' : avail < item.reorderLevel ? 'amber' : 'green';
+                const ratio =
+                  item.reorderLevel > 0 ? Math.min(100, Math.round((avail / item.reorderLevel) * 100)) : 0;
+                const meterTone = avail <= 0 ? 'red' : avail < item.reorderLevel ? 'amber' : 'green';
+                return (
+                  <li
+                    key={item.id}
+                    className="dash-row clickable"
+                    style={{ animationDelay: `${idx * 45}ms` }}
+                    onClick={() => nav('/inventory')}
+                  >
+                    <div className="dash-row-main">
+                      <div className="dash-row-title">{item.name || item.cat}</div>
+                      <div className="dash-row-meta">
+                        <span className={`dash-dot ${dotClass}`} />
+                        <span>{item.cat} · Reorder {item.reorderLevel}</span>
+                      </div>
+                    </div>
+                    <div
+                      className={`dash-row-right ${avail <= 0 ? 'danger' : ''}`}
+                      style={{ flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}
+                    >
+                      <span>{avail} left</span>
+                      <div className="row-meter">
+                        <div className={`meter-fill ${meterTone}`} style={{ width: `${Math.max(avail > 0 ? 8 : 0, ratio)}%` }} />
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </section>
 
-        <section className="card">
-          <div className="page-head" style={{ marginBottom: 10 }}>
-            <h2 style={{ margin: 0 }}>Open Complaints ({openComplaints.length})</h2>
+        <section className="dash-card">
+          <div className="dash-card-head">
+            <h2>Open Complaints</h2>
             <Link className="btn small" to="/complaints">Manage tickets</Link>
           </div>
           {openComplaints.length === 0 ? (
             <div className="empty">No open complaints.</div>
           ) : (
-            <div className="table-wrap">
-              <table className="items">
-                <thead><tr><th>Ticket</th><th>Customer</th><th>Priority</th><th>Status</th></tr></thead>
-                <tbody>
-                  {openComplaints.map((c) => (
-                    <tr key={c.id}>
-                      <td className="cat">{c.ticketNo}</td>
-                      <td>
-                        <div className="strong">{c.customerName}</div>
-                        <div className="desc">{c.category} · {empName(c.assignedEmployeeId)}</div>
-                      </td>
-                      <td><span className={`badge ${c.priority === 'Critical' || c.priority === 'High' ? 'red' : 'gray'}`}>{c.priority}</span></td>
-                      <td><span className="badge amber">{c.status}</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="dash-list">
+              {openComplaints.map((c, idx) => {
+                const urgent = c.priority === 'Critical' || c.priority === 'High';
+                const dotClass = urgent ? 'red pulse' : 'green';
+                return (
+                  <li
+                    key={c.id}
+                    className="dash-row clickable"
+                    style={{ animationDelay: `${idx * 45}ms` }}
+                    onClick={() => nav('/complaints')}
+                  >
+                    <div className="dash-row-main">
+                      <div className="dash-row-title">{c.category}</div>
+                      <div className="dash-row-meta">
+                        <span className={`dash-dot ${dotClass}`} />
+                        <span>
+                          {c.customerName} · {c.ticketNo}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="dash-row-right">{c.status}</div>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </section>
       </div>

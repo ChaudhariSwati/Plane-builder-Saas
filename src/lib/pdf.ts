@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { CompanyProfile, Quote } from '../types';
 import { amountInWords, money, showDate } from './format';
-import { lineTotals, quoteTotals } from './pricing';
+import { lineTotals, quoteTaxBreakdown } from './pricing';
 
 const BLUE: [number, number, number] = [29, 78, 216];
 const rs = (n: number) => 'Rs. ' + money(n); // built-in PDF fonts have no ₹ glyph
@@ -11,7 +11,7 @@ export function buildQuotePdf(q: Quote, co: CompanyProfile): jsPDF {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210;
   const M = 14;
-  const t = quoteTotals(q);
+  const t = quoteTaxBreakdown(q, co.gstin);
   const companyName = co.name || 'Your Company';
 
   // Header band
@@ -45,7 +45,9 @@ export function buildQuotePdf(q: Quote, co: CompanyProfile): jsPDF {
   doc.text('QUOTATION', W - M, 13, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.text(`No: ${q.number}\nDate: ${showDate(q.date)}`, W - M, 19, { align: 'right' });
+  const dateLines = [`No: ${q.number}`, `Date: ${showDate(q.date)}`];
+  if (q.validUntil) dateLines.push(`Valid Until: ${showDate(q.validUntil)}`);
+  doc.text(dateLines.join('\n'), W - M, 18.5, { align: 'right' });
 
   // Party
   doc.setTextColor(110);
@@ -63,27 +65,57 @@ export function buildQuotePdf(q: Quote, co: CompanyProfile): jsPDF {
   doc.text(pl, M, 52);
   const startY = 52 + pl.length * 4 + 4;
 
-  // Items
+  // Items (keep sequential numbering for actual items; render section headings across full row)
+  let itemSr = 0;
+  const bodyRows = q.items.map((it) => {
+    if (it.kind === 'section') {
+      return [
+        {
+          content: it.desc || 'Section',
+          colSpan: 9,
+          styles: {
+            fillColor: [232, 240, 254] as [number, number, number],
+            textColor: BLUE,
+            fontStyle: 'bold' as const,
+            halign: 'left' as const,
+          },
+        },
+      ];
+    }
+    itemSr += 1;
+    const lt = lineTotals(it);
+    const qtyStr = `${it.qty} ${it.unit || 'Nos'}`;
+    return [
+      itemSr,
+      it.custom ? 'Custom' : it.cat,
+      `${it.desc}\n${it.brand}`,
+      it.hsn || '-',
+      qtyStr,
+      money(it.mrp),
+      money(it.disc),
+      money(lt.netRate),
+      money(lt.amount),
+    ];
+  });
+
   autoTable(doc, {
     startY,
     margin: { left: M, right: M },
-    head: [['#', 'Cat No.', 'Description', 'Qty', 'MRP', 'Disc %', 'Net Rate', 'Amount']],
-    body: q.items.map((it, i) => {
-      const lt = lineTotals(it);
-      return [i + 1, it.cat, `${it.desc}\n${it.brand}`, it.qty, money(it.mrp), money(it.disc), money(lt.netRate), money(lt.amount)];
-    }),
-    styles: { fontSize: 8.3, cellPadding: 2, valign: 'middle', lineColor: [225, 230, 240], lineWidth: 0.1 },
+    head: [['#', 'Cat No.', 'Description', 'HSN', 'Qty', 'Rate', 'Disc %', 'Net Rate', 'Amount']],
+    body: bodyRows,
+    styles: { fontSize: 8.1, cellPadding: 2, valign: 'middle', lineColor: [225, 230, 240], lineWidth: 0.1 },
     headStyles: { fillColor: BLUE, textColor: 255, fontStyle: 'bold' },
     alternateRowStyles: { fillColor: [246, 248, 252] },
     columnStyles: {
-      0: { cellWidth: 8 },
-      1: { cellWidth: 28, fontStyle: 'bold' },
+      0: { cellWidth: 7 },
+      1: { cellWidth: 23, fontStyle: 'bold' },
       2: { cellWidth: 'auto' },
-      3: { halign: 'right', cellWidth: 11 },
-      4: { halign: 'right', cellWidth: 19 },
-      5: { halign: 'right', cellWidth: 14 },
-      6: { halign: 'right', cellWidth: 19 },
-      7: { halign: 'right', cellWidth: 23 },
+      3: { cellWidth: 14 },
+      4: { halign: 'right', cellWidth: 16 },
+      5: { halign: 'right', cellWidth: 18 },
+      6: { halign: 'right', cellWidth: 13 },
+      7: { halign: 'right', cellWidth: 18 },
+      8: { halign: 'right', cellWidth: 22 },
     },
   });
 
@@ -99,7 +131,14 @@ export function buildQuotePdf(q: Quote, co: CompanyProfile): jsPDF {
     ['Less discount', rs(t.discount)],
     ['Net amount', rs(t.net)],
   ];
-  if (q.gstRate) rows.push([`GST @ ${q.gstRate}%`, rs(t.gst)]);
+  if (q.gstRate > 0) {
+    if (t.taxType === 'igst') {
+      rows.push([`IGST @ ${t.igstRate}%`, rs(t.igst)]);
+    } else {
+      rows.push([`CGST @ ${t.cgstRate}%`, rs(t.cgst)]);
+      rows.push([`SGST @ ${t.sgstRate}%`, rs(t.sgst)]);
+    }
+  }
   doc.setFontSize(9.5);
   for (const [l, v] of rows) {
     doc.text(l, W - M - 62, y);
@@ -144,7 +183,7 @@ export function buildQuotePdf(q: Quote, co: CompanyProfile): jsPDF {
     y += 3;
   };
   if (q.notes) block('Notes', q.notes, false);
-  block('Terms & Conditions', co.terms, true);
+  block('Terms & Conditions', q.terms !== undefined ? q.terms : co.terms, true);
   block('Bank Details', co.bankDetails, false);
 
   // Signature

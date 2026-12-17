@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as FlagIcons from 'country-flag-icons/react/3x2';
 import { digitsOnly } from '../lib/leadValidation';
 import { getCountryByIso2, getCountryOptions } from '../lib/locations';
+import { normalizeIndianMobile } from '../lib/validation';
+import { FieldError } from './FieldError';
 
 type FlagComponent = (props: React.HTMLAttributes<HTMLElement & SVGElement> & React.SVGAttributes<HTMLElement & SVGElement>) => React.JSX.Element;
 
@@ -105,7 +107,14 @@ export function PhoneField({
           value={value}
           placeholder={placeholder}
           aria-invalid={Boolean(error)}
-          onChange={(e) => onValueChange(digitsOnly(e.target.value))}
+          onChange={(e) => {
+            const raw = e.target.value;
+            onValueChange(
+              currentCountry.iso2 === 'IN'
+                ? digitsOnly(normalizeIndianMobile(raw))
+                : digitsOnly(raw),
+            );
+          }}
           onBlur={onBlur}
         />
         {open && (
@@ -159,7 +168,7 @@ export function PhoneField({
           </div>
         )}
       </div>
-      {error && <div className="field-err" role="alert">{error}</div>}
+      <FieldError error={error} />
     </div>
   );
 }
@@ -375,7 +384,7 @@ export function SearchableSelect({
           </div>
         )}
       </div>
-      {error && <div className="field-err" role="alert">{error}</div>}
+      <FieldError error={error} />
     </div>
   );
 }

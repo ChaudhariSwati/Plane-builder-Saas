@@ -1,7 +1,19 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
+import { FieldError } from '../components/FieldError';
 import type { SheetPreview } from '../lib/excel';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
+import {
+  focusFirstError,
+  validateDate,
+  validatePercent,
+  validateRequiredColumns,
+  validateText,
+  validateUploadFile,
+} from '../lib/validation';
+
+const SPREADSHEET_EXTS = ['.xlsx', '.xls', '.csv'];
+const MAX_SHEET_BYTES = 15 * 1024 * 1024;
 
 export default function PriceLists() {
   const { lists, addList, updateList, removeList, getListRows, toast } = useApp();
@@ -15,6 +27,10 @@ export default function PriceLists() {
   const [disc, setDisc] = useState('0');
   const [replaceId, setReplaceId] = useState('');
   const [busy, setBusy] = useState(false);
+  const [fileErr, setFileErr] = useState<string | undefined>();
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const newCardRef = useRef<HTMLDivElement>(null);
 
   // Per-list import state
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -22,6 +38,7 @@ export default function PriceLists() {
   const [importPreview, setImportPreview] = useState<SheetPreview | null>(null);
   const [importCols, setImportCols] = useState({ cat: 0, desc: 1, mrp: 2 });
   const [importBusy, setImportBusy] = useState(false);
+  const [importFileErr, setImportFileErr] = useState<string | undefined>();
   const importInputRef = useRef<HTMLInputElement>(null);
   const importCardRef = useRef<HTMLDivElement>(null);
 
@@ -34,16 +51,38 @@ export default function PriceLists() {
 
   async function pick(f: File | undefined) {
     if (!f) return;
+    const fRes = validateUploadFile(f, {
+      allowedExtensions: SPREADSHEET_EXTS,
+      maxBytes: MAX_SHEET_BYTES,
+      label: 'Price list file',
+    });
+    if (!fRes.ok) {
+      setFileErr(fRes.error);
+      return toast(fRes.error!);
+    }
+    setFileErr(undefined);
     setBusy(true);
     try {
       const mod = await loadExcel();
       const p = await mod.readPriceFile(f);
-      if (!p.headers.length) return toast('No rows found in that file.');
+      const colErr = validateRequiredColumns(
+        p.headers,
+        [p.guess.cat, p.guess.desc, p.guess.mrp],
+        ['Cat No.', 'Description', 'MRP'],
+      );
+      if (!p.headers.length || colErr) {
+        const msg = colErr || 'No rows found in that file.';
+        setFileErr(msg);
+        return toast(msg);
+      }
       setFile(f);
       setPreview(p);
       setCols(p.guess);
       setName(f.name.replace(/\.[^.]+$/, ''));
+      setTouched({});
+      setSubmitted(false);
     } catch {
+      setFileErr('Could not read that file. Use .xlsx, .xls or .csv');
       toast('Could not read that file. Use .xlsx, .xls or .csv');
     } finally {
       setBusy(false);
@@ -51,9 +90,37 @@ export default function PriceLists() {
   }
 
   const rows = preview && excelMod ? excelMod.toPriceRows(preview, cols) : [];
+  const newErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const brandRes = validateText(brand, 'Brand', { required: true, maxLength: 80 });
+    if (!brandRes.ok) errs.brand = brandRes.error!;
+    const nameRes = validateText(name, 'List name', { required: true, maxLength: 120 });
+    if (!nameRes.ok) errs.name = nameRes.error!;
+    const dateRes = validateDate(date, 'Effective date', { required: true });
+    if (!dateRes.ok) errs.date = dateRes.error!;
+    const discRes = validatePercent(disc, 'Default discount', { required: true });
+    if (!discRes.ok) errs.disc = discRes.error!;
+    if (preview) {
+      const colErr = validateRequiredColumns(
+        preview.headers,
+        [cols.cat, cols.desc, cols.mrp],
+        ['Cat No.', 'Description', 'MRP'],
+      );
+      if (colErr) errs.cols = colErr;
+    }
+    return errs;
+  }, [brand, name, date, disc, preview, cols]);
+
+  const showNewErr = (k: string) => (submitted || touched[k] ? newErrors[k] : undefined);
+  const touchNew = (k: string) => setTouched((prev) => ({ ...prev, [k]: true }));
 
   async function save() {
-    if (!brand.trim()) return toast('Enter the brand name');
+    setSubmitted(true);
+    const first = Object.values(newErrors)[0];
+    if (first) {
+      requestAnimationFrame(() => focusFirstError(newCardRef.current));
+      return toast(first);
+    }
     if (!rows.length) return toast('No valid rows found. Check the selected columns.');
     const old = lists.find((l) => l.id === replaceId);
     await addList(
@@ -63,7 +130,7 @@ export default function PriceLists() {
         name: name.trim() || 'Price list',
         effectiveDate: date,
         itemCount: rows.length,
-        defaultDiscount: num(disc),
+        defaultDiscount: validatePercent(disc, 'Default discount').value,
         enabled: true,
         source: 'import',
         importedAt: new Date().toISOString(),
@@ -75,12 +142,15 @@ export default function PriceLists() {
     setFile(null);
     setBrand('');
     setReplaceId('');
+    setTouched({});
+    setSubmitted(false);
   }
 
   function startRowImport(listId: string) {
     setImportingId(listId);
     setImportPreview(null);
     setImportFile(null);
+    setImportFileErr(undefined);
     window.requestAnimationFrame(() => {
       importCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
@@ -89,15 +159,35 @@ export default function PriceLists() {
 
   async function pickImport(f: File | undefined) {
     if (!f) return;
+    const fRes = validateUploadFile(f, {
+      allowedExtensions: SPREADSHEET_EXTS,
+      maxBytes: MAX_SHEET_BYTES,
+      label: 'Import file',
+    });
+    if (!fRes.ok) {
+      setImportFileErr(fRes.error);
+      return toast(fRes.error!);
+    }
+    setImportFileErr(undefined);
     setImportBusy(true);
     try {
       const mod = await loadExcel();
       const p = await mod.readPriceFile(f);
-      if (!p.headers.length) return toast('No rows found in that file.');
+      const colErr = validateRequiredColumns(
+        p.headers,
+        [p.guess.cat, p.guess.desc, p.guess.mrp],
+        ['Cat No.', 'Description', 'MRP'],
+      );
+      if (!p.headers.length || colErr) {
+        const msg = colErr || 'No rows found in that file.';
+        setImportFileErr(msg);
+        return toast(msg);
+      }
       setImportFile(f);
       setImportPreview(p);
       setImportCols(p.guess);
     } catch {
+      setImportFileErr('Could not read that file. Use .xlsx, .xls or .csv');
       toast('Could not read that file. Use .xlsx, .xls or .csv');
     } finally {
       setImportBusy(false);
@@ -105,9 +195,17 @@ export default function PriceLists() {
   }
 
   const importRows = importPreview && excelMod ? excelMod.toPriceRows(importPreview, importCols) : [];
+  const importColErr = importPreview
+    ? validateRequiredColumns(
+        importPreview.headers,
+        [importCols.cat, importCols.desc, importCols.mrp],
+        ['Cat No.', 'Description', 'MRP'],
+      )
+    : null;
 
   async function saveImport() {
     if (!importingId) return;
+    if (importColErr) return toast(importColErr);
     if (!importRows.length) return toast('No valid rows found. Check the selected columns.');
     const l = lists.find((x) => x.id === importingId);
     if (!l) return;
@@ -124,6 +222,7 @@ export default function PriceLists() {
     setImportingId(null);
     setImportPreview(null);
     setImportFile(null);
+    setImportFileErr(undefined);
   }
 
   const sample = preview?.rows.slice(0, 5) ?? [];
@@ -170,8 +269,9 @@ export default function PriceLists() {
               }}
             />
             <strong>{importBusy ? 'Reading…' : importFile ? importFile.name : 'Choose Excel file'}</strong>
-            <span>.xlsx, .xls or .csv</span>
+            <span>.xlsx, .xls or .csv (max 15 MB)</span>
           </label>
+          <FieldError error={importFileErr ?? importColErr ?? undefined} />
 
           {importPreview && (
             <>
@@ -218,13 +318,28 @@ export default function PriceLists() {
                   <td>{l.name}<div className="desc">{l.source === 'builtin' ? 'Built in' : 'Imported from Excel'}</div></td>
                   <td className="nowrap">{showDate(l.effectiveDate)}</td>
                   <td className="r">{l.itemCount.toLocaleString('en-IN')}</td>
-                  <td className="r"><input className="mini" type="number" step="0.01" value={l.defaultDiscount}
-                    onChange={(e) => updateList(l.id, { defaultDiscount: num(e.target.value) })} aria-label={`Default discount ${l.brand}`} /></td>
+                  <td className="r">
+                    <input
+                      className="mini"
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.01"
+                      value={l.defaultDiscount}
+                      aria-invalid={!validatePercent(l.defaultDiscount, 'Discount', { required: true }).ok}
+                      onChange={(e) => updateList(l.id, { defaultDiscount: num(e.target.value) })}
+                      aria-label={`Default discount ${l.brand}`}
+                    />
+                  </td>
                   <td><label className="switch"><input type="checkbox" checked={l.enabled} onChange={(e) => updateList(l.id, { enabled: e.target.checked })} /><span /></label></td>
                   <td className="row-actions">
                     <button className="btn small" onClick={async () => {
+                      const listRows = getListRows(l.id);
+                      const dCheck = validatePercent(l.defaultDiscount, 'Default discount', { required: true });
+                      if (!dCheck.ok) return toast(dCheck.error!);
+                      if (!listRows.length) return toast(`Cannot export empty price list for ${l.brand}`);
                       const mod = await loadExcel();
-                      mod.exportPriceList(`${l.brand} ${l.name}`, getListRows(l.id));
+                      mod.exportPriceList(`${l.brand} ${l.name}`, listRows);
                     }}>Excel</button>
                     <button className="btn small" onClick={() => startRowImport(l.id)}>Import</button>
                     <button className="btn small danger" onClick={() => {
@@ -238,7 +353,7 @@ export default function PriceLists() {
         </div>
       </div>
 
-      <div className="card">
+      <div className="card" ref={newCardRef}>
         <h2>Add a brand price list</h2>
         <p className="muted small">Upload the company's Excel/CSV price list. It needs three columns: Cat No., Description and MRP. You will confirm the columns before saving.</p>
         <label className="drop">
@@ -252,22 +367,40 @@ export default function PriceLists() {
             }}
           />
           <strong>{busy ? 'Reading…' : file ? file.name : 'Choose Excel file'}</strong>
-          <span>.xlsx, .xls or .csv</span>
+          <span>.xlsx, .xls or .csv (max 15 MB)</span>
         </label>
+        <FieldError error={fileErr} />
 
         {preview && (
           <>
             <div className="grid">
-              <div className="field"><label>Brand *</label><input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="e.g. Havells, Polycab, HPL" /></div>
-              <div className="field"><label>List name</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
-              <div className="field"><label>Effective date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-              <div className="field"><label>Default discount %</label><input type="number" step="0.01" value={disc} onChange={(e) => setDisc(e.target.value)} /></div>
+              <div className={`field${showNewErr('brand') ? ' has-error' : ''}`}>
+                <label>Brand *</label>
+                <input value={brand} aria-invalid={Boolean(showNewErr('brand'))} onChange={(e) => setBrand(e.target.value)} onBlur={() => touchNew('brand')} placeholder="e.g. Havells, Polycab, HPL" />
+                <FieldError error={showNewErr('brand')} />
+              </div>
+              <div className={`field${showNewErr('name') ? ' has-error' : ''}`}>
+                <label>List name</label>
+                <input value={name} aria-invalid={Boolean(showNewErr('name'))} onChange={(e) => setName(e.target.value)} onBlur={() => touchNew('name')} />
+                <FieldError error={showNewErr('name')} />
+              </div>
+              <div className={`field${showNewErr('date') ? ' has-error' : ''}`}>
+                <label>Effective date</label>
+                <input type="date" value={date} aria-invalid={Boolean(showNewErr('date'))} onChange={(e) => setDate(e.target.value)} onBlur={() => touchNew('date')} />
+                <FieldError error={showNewErr('date')} />
+              </div>
+              <div className={`field${showNewErr('disc') ? ' has-error' : ''}`}>
+                <label>Default discount %</label>
+                <input type="number" min={0} max={100} step="0.01" value={disc} aria-invalid={Boolean(showNewErr('disc'))} onChange={(e) => setDisc(e.target.value)} onBlur={() => touchNew('disc')} />
+                <FieldError error={showNewErr('disc')} />
+              </div>
               <div className="field"><label>Replace an existing list?</label>
                 <select value={replaceId} onChange={(e) => setReplaceId(e.target.value)}>
                   <option value="">No, add as new</option>
                   {lists.map((l) => <option key={l.id} value={l.id}>{l.brand} – {l.name}</option>)}
                 </select></div>
             </div>
+            <FieldError error={showNewErr('cols')} />
             <div className="grid">
               {(['cat', 'desc', 'mrp'] as const).map((k) => (
                 <div className="field" key={k}>

@@ -1,8 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
 import CatSearch from '../components/CatSearch';
-import { inr, num, uid } from '../lib/format';
+import { FieldError } from '../components/FieldError';
+import { inr, uid } from '../lib/format';
 import { availableStock, isLowStock } from '../lib/operations';
+import {
+  focusFirstError,
+  validateAmount,
+  validateQuantity,
+  validateText,
+} from '../lib/validation';
 import type { InventoryItem, SearchHit } from '../types';
 
 export default function Inventory() {
@@ -20,6 +27,31 @@ export default function Inventory() {
   const [unitPrice, setUnitPrice] = useState('0');
 
   const [adjustQtyById, setAdjustQtyById] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  const errors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const catRes = validateText(cat, 'Cat No. / SKU', { required: true, maxLength: 40 });
+    if (!catRes.ok) errs.cat = catRes.error!;
+    const nameRes = validateText(name, 'Item Name', { required: true, maxLength: 140 });
+    if (!nameRes.ok) errs.name = nameRes.error!;
+    const brandRes = validateText(brand, 'Brand', { required: false, maxLength: 80 });
+    if (!brandRes.ok) errs.brand = brandRes.error!;
+    const unitRes = validateText(unit, 'Unit', { required: false, maxLength: 20 });
+    if (!unitRes.ok) errs.unit = unitRes.error!;
+    const stockRes = validateQuantity(stockQty, 'Opening Stock Qty', { allowZero: true });
+    if (!stockRes.ok) errs.stockQty = stockRes.error!;
+    const reorderRes = validateQuantity(reorderLevel, 'Reorder Level', { allowZero: true });
+    if (!reorderRes.ok) errs.reorderLevel = reorderRes.error!;
+    const priceRes = validateAmount(unitPrice, 'Unit Cost', { required: false, allowZero: true });
+    if (!priceRes.ok) errs.unitPrice = priceRes.error!;
+    return errs;
+  }, [cat, name, brand, unit, stockQty, reorderLevel, unitPrice]);
+
+  const showErr = (k: string) => (submitted || touched[k] ? errors[k] : undefined);
+  const touch = (k: string) => setTouched((prev) => ({ ...prev, [k]: true }));
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -49,9 +81,16 @@ export default function Inventory() {
 
   async function addItem(e: React.FormEvent) {
     e.preventDefault();
-    if (!cat.trim() || !name.trim()) return toast('Cat No. and item name are required');
+    setSubmitted(true);
+    const first = Object.values(errors)[0];
+    if (first) {
+      requestAnimationFrame(() => focusFirstError(formRef.current));
+      return toast(first);
+    }
     const now = new Date().toISOString();
-    const qty = Math.max(0, num(stockQty));
+    const qty = validateQuantity(stockQty, 'Opening Stock Qty', { allowZero: true }).value;
+    const reorder = validateQuantity(reorderLevel, 'Reorder Level', { allowZero: true }).value;
+    const price = validateAmount(unitPrice, 'Unit Cost', { required: false, allowZero: true }).value;
     const item: InventoryItem = {
       id: uid(),
       cat: cat.trim().toUpperCase(),
@@ -60,8 +99,8 @@ export default function Inventory() {
       unit: unit.trim() || 'Nos',
       stockQty: 0,
       reservedQty: 0,
-      reorderLevel: Math.max(0, num(reorderLevel)),
-      unitPrice: Math.max(0, num(unitPrice)),
+      reorderLevel: reorder,
+      unitPrice: price,
       updatedAt: now,
     };
     await upsertInventoryItem({ ...item, stockQty: qty });
@@ -70,12 +109,16 @@ export default function Inventory() {
     setBrand('');
     setStockQty('0');
     setUnitPrice('0');
+    setTouched({});
+    setSubmitted(false);
     toast(`Added ${item.cat} to inventory`);
   }
 
   async function changeStock(item: InventoryItem, sign: 1 | -1) {
-    const raw = num(adjustQtyById[item.id] ?? 1);
-    const qty = raw > 0 ? raw : 1;
+    const rawStr = adjustQtyById[item.id] ?? '1';
+    const qtyRes = validateQuantity(rawStr || '1', 'Adjustment quantity', { allowZero: false });
+    if (!qtyRes.ok) return toast(qtyRes.error!);
+    const qty = qtyRes.value;
     await adjustInventory(
       item.id,
       sign * qty,
@@ -110,15 +153,43 @@ export default function Inventory() {
           <div className="small muted" style={{ marginBottom: 6 }}>Quick-fill from built-in price lists (optional):</div>
           <CatSearch onAdd={onPickFromCatalogue} />
         </div>
-        <form onSubmit={addItem}>
+        <form ref={formRef} onSubmit={addItem} noValidate>
           <div className="two-col">
-            <div className="field"><label>Cat No. / SKU <span className="req">*</span></label><input value={cat} onChange={(e) => setCat(e.target.value.toUpperCase())} placeholder="e.g. DN1-100D" /></div>
-            <div className="field"><label>Item Name / Description <span className="req">*</span></label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="MCCB 100A 4P 36kA" /></div>
-            <div className="field"><label>Brand</label><input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="L&T / ABB / Siemens" /></div>
-            <div className="field"><label>Unit</label><input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="Nos / Mtr / Set" /></div>
-            <div className="field"><label>Opening Stock Qty</label><input type="number" min={0} value={stockQty} onChange={(e) => setStockQty(e.target.value)} /></div>
-            <div className="field"><label>Reorder Alert Level</label><input type="number" min={0} value={reorderLevel} onChange={(e) => setReorderLevel(e.target.value)} /></div>
-            <div className="field"><label>Unit Cost (₹)</label><input type="number" min={0} step="0.01" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} /></div>
+            <div className={`field${showErr('cat') ? ' has-error' : ''}`}>
+              <label>Cat No. / SKU <span className="req">*</span></label>
+              <input value={cat} aria-invalid={Boolean(showErr('cat'))} onChange={(e) => setCat(e.target.value.toUpperCase())} onBlur={() => touch('cat')} placeholder="e.g. DN1-100D" />
+              <FieldError error={showErr('cat')} />
+            </div>
+            <div className={`field${showErr('name') ? ' has-error' : ''}`}>
+              <label>Item Name / Description <span className="req">*</span></label>
+              <input value={name} aria-invalid={Boolean(showErr('name'))} onChange={(e) => setName(e.target.value)} onBlur={() => touch('name')} placeholder="MCCB 100A 4P 36kA" />
+              <FieldError error={showErr('name')} />
+            </div>
+            <div className={`field${showErr('brand') ? ' has-error' : ''}`}>
+              <label>Brand</label>
+              <input value={brand} aria-invalid={Boolean(showErr('brand'))} onChange={(e) => setBrand(e.target.value)} onBlur={() => touch('brand')} placeholder="L&T / ABB / Siemens" />
+              <FieldError error={showErr('brand')} />
+            </div>
+            <div className={`field${showErr('unit') ? ' has-error' : ''}`}>
+              <label>Unit</label>
+              <input value={unit} aria-invalid={Boolean(showErr('unit'))} onChange={(e) => setUnit(e.target.value)} onBlur={() => touch('unit')} placeholder="Nos / Mtr / Set" />
+              <FieldError error={showErr('unit')} />
+            </div>
+            <div className={`field${showErr('stockQty') ? ' has-error' : ''}`}>
+              <label>Opening Stock Qty</label>
+              <input type="number" min={0} step={1} value={stockQty} aria-invalid={Boolean(showErr('stockQty'))} onChange={(e) => setStockQty(e.target.value)} onBlur={() => touch('stockQty')} />
+              <FieldError error={showErr('stockQty')} />
+            </div>
+            <div className={`field${showErr('reorderLevel') ? ' has-error' : ''}`}>
+              <label>Reorder Alert Level</label>
+              <input type="number" min={0} step={1} value={reorderLevel} aria-invalid={Boolean(showErr('reorderLevel'))} onChange={(e) => setReorderLevel(e.target.value)} onBlur={() => touch('reorderLevel')} />
+              <FieldError error={showErr('reorderLevel')} />
+            </div>
+            <div className={`field${showErr('unitPrice') ? ' has-error' : ''}`}>
+              <label>Unit Cost (₹)</label>
+              <input type="number" min={0} step="0.01" value={unitPrice} aria-invalid={Boolean(showErr('unitPrice'))} onChange={(e) => setUnitPrice(e.target.value)} onBlur={() => touch('unitPrice')} />
+              <FieldError error={showErr('unitPrice')} />
+            </div>
           </div>
           <div className="actions">
             <button type="submit" className="btn primary">+ Add Inventory Item</button>

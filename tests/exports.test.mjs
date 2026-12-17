@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import { buildQuotePdf } from '../src/lib/pdf.ts';
-import { readPriceFile, toPriceRows } from '../src/lib/excel.ts';
+import { buildQuoteExcelRows, readPriceFile, toPriceRows } from '../src/lib/excel.ts';
+import { quoteTotals } from '../src/lib/pricing.ts';
 
 const sampleQuote = {
   id: 'q1',
@@ -74,4 +75,53 @@ test('xlsx 0.20.3 reads price list workbook and maps Cat No., Description, and M
   const emptyBuf = XLSX.write(emptyWb, { type: 'array', bookType: 'xlsx' });
   const emptyPreview = await readPriceFile({ arrayBuffer: async () => emptyBuf });
   assert.deepEqual(emptyPreview.headers, []);
+});
+
+test('custom line items, HSN, IGST/CGST split, validUntil, and per-quote terms export cleanly to Excel and PDF', () => {
+  const richQuote = {
+    ...sampleQuote,
+    validUntil: '2026-12-29',
+    party: { ...sampleQuote.party, gstin: '27ABCDE1234F1Z5' }, // different state from company 09 -> IGST
+    items: [
+      ...sampleQuote.items.map((it) => ({ ...it, unit: 'Nos', hsn: '8536' })),
+      { id: 'c1', cat: 'CUSTOM', desc: '400A PCC Panel Enclosure', brand: 'Custom', listId: '', mrp: 25000, qty: 1, disc: 10, unit: 'Set', hsn: '8537', custom: true },
+    ],
+    terms: 'Delivery ex-works.\n100% advance before dispatch.',
+  };
+
+  const doc = buildQuotePdf(richQuote, sampleCompany);
+  assert.ok(doc.getNumberOfPages() >= 1);
+
+  const excelRows = buildQuoteExcelRows(richQuote, sampleCompany.gstin);
+  assert.ok(excelRows[0].includes('2026-12-29'));
+  const customRow = excelRows.find((r) => r.includes('400A PCC Panel Enclosure'));
+  assert.ok(customRow);
+  assert.ok(customRow.includes('8537'));
+  assert.ok(customRow.includes('Set'));
+  assert.ok(excelRows.some((r) => r.includes('IGST 18%')));
+  assert.ok(excelRows.some((r) => r.includes('1. Delivery ex-works.')));
+});
+
+test('section headings render in PDF and Excel without affecting totals or item numbering', () => {
+  const baseTotals = quoteTotals(sampleQuote);
+  const sectionedQuote = {
+    ...sampleQuote,
+    number: 'Q-0001 R1',
+    items: [
+      { id: 's1', kind: 'section', cat: '', desc: 'Incomer', brand: '', listId: '', mrp: 0, qty: 0, disc: 0 },
+      sampleQuote.items[0],
+      { id: 's2', kind: 'section', cat: '', desc: 'Outgoing', brand: '', listId: '', mrp: 0, qty: 0, disc: 0 },
+    ],
+  };
+
+  assert.deepEqual(quoteTotals(sectionedQuote), baseTotals);
+  const doc = buildQuotePdf(sectionedQuote, sampleCompany);
+  assert.ok(doc.getNumberOfPages() >= 1);
+
+  const excelRows = buildQuoteExcelRows(sectionedQuote, sampleCompany.gstin);
+  assert.ok(excelRows.some((r) => r[2] === 'Incomer' && r[3] === 'SECTION'));
+  assert.ok(excelRows.some((r) => r[2] === 'Outgoing' && r[3] === 'SECTION'));
+  const productRow = excelRows.find((r) => r[1] === 'DN1-100D');
+  assert.ok(productRow);
+  assert.equal(productRow[0], 1);
 });

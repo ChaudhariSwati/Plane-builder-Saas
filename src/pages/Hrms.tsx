@@ -1,6 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
+import { FieldError } from '../components/FieldError';
 import { showDate, todayISO, uid } from '../lib/format';
+import {
+  focusFirstError,
+  normalizeEmail,
+  normalizeIndianMobile,
+  validateDate,
+  validateEmail,
+  validateMobile,
+  validateText,
+} from '../lib/validation';
 import type { AttendanceMark, AttendanceRecord, AttendanceStatus, Employee, EmployeeRole } from '../types';
 
 const ROLES: EmployeeRole[] = ['Admin', 'Sales', 'Site Engineer', 'Dispatch', 'Accounts', 'Technician'];
@@ -21,6 +31,27 @@ export default function Hrms() {
   // Manual attendance register
   const [attDate, setAttDate] = useState(todayISO());
   const [attRecords, setAttRecords] = useState<Record<string, { status: AttendanceMark; checkIn: string; checkOut: string; notes: string }>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  const errors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const nameRes = validateText(name, 'Full Name', { required: true, maxLength: 100 });
+    if (!nameRes.ok) errs.name = nameRes.error!;
+    const mobRes = validateMobile(mobile, { required: true, label: 'Mobile' });
+    if (!mobRes.ok) errs.mobile = mobRes.error!;
+    const emailRes = validateEmail(email, { required: false });
+    if (!emailRes.ok) errs.email = emailRes.error!;
+    const deptRes = validateText(department, 'Department', { required: false, maxLength: 60 });
+    if (!deptRes.ok) errs.department = deptRes.error!;
+    const dateRes = validateDate(joinedDate, 'Joined Date', { required: true });
+    if (!dateRes.ok) errs.joinedDate = dateRes.error!;
+    return errs;
+  }, [name, mobile, email, department, joinedDate]);
+
+  const showErr = (k: string) => (submitted || touched[k] ? errors[k] : undefined);
+  const touch = (k: string) => setTouched((prev) => ({ ...prev, [k]: true }));
 
   const stats = useMemo(() => {
     const active = employees.filter((e) => e.active);
@@ -41,6 +72,8 @@ export default function Hrms() {
     setDepartment('Sales');
     setJoinedDate(todayISO());
     setAttendanceStatus('Available');
+    setTouched({});
+    setSubmitted(false);
   }
 
   function startEdit(emp: Employee) {
@@ -52,18 +85,25 @@ export default function Hrms() {
     setDepartment(emp.department);
     setJoinedDate(emp.joinedDate);
     setAttendanceStatus(emp.attendanceStatus);
+    setTouched({});
+    setSubmitted(false);
   }
 
   async function saveEmployee(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !mobile.trim()) return toast('Name and mobile are required');
+    setSubmitted(true);
+    const first = Object.values(errors)[0];
+    if (first) {
+      requestAnimationFrame(() => focusFirstError(formRef.current));
+      return toast(first);
+    }
     const now = new Date().toISOString();
     const existing = editingId ? employees.find((x) => x.id === editingId) : undefined;
     const record: Employee = {
       id: existing?.id ?? uid(),
       name: name.trim(),
-      mobile: mobile.trim(),
-      email: email.trim(),
+      mobile: normalizeIndianMobile(mobile),
+      email: normalizeEmail(email),
       role,
       department: department.trim() || role,
       attendanceStatus,
@@ -131,19 +171,59 @@ export default function Hrms() {
 
       <section className="card">
         <h2>{editingId ? 'Edit Staff Member' : 'Add Staff Member'}</h2>
-        <form onSubmit={saveEmployee}>
+        <form ref={formRef} onSubmit={saveEmployee} noValidate>
           <div className="two-col">
-            <div className="field"><label>Full Name <span className="req">*</span></label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Rajesh Tiwari" /></div>
-            <div className="field"><label>Mobile <span className="req">*</span></label><input value={mobile} inputMode="tel" onChange={(e) => setMobile(e.target.value)} /></div>
-            <div className="field"><label>Email</label><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+            <div className={`field${showErr('name') ? ' has-error' : ''}`}>
+              <label>Full Name <span className="req">*</span></label>
+              <input value={name} aria-invalid={Boolean(showErr('name'))} onChange={(e) => setName(e.target.value)} onBlur={() => touch('name')} placeholder="e.g. Rajesh Tiwari" />
+              <FieldError error={showErr('name')} />
+            </div>
+            <div className={`field${showErr('mobile') ? ' has-error' : ''}`}>
+              <label>Mobile <span className="req">*</span></label>
+              <input
+                value={mobile}
+                inputMode="tel"
+                aria-invalid={Boolean(showErr('mobile'))}
+                onChange={(e) => setMobile(e.target.value)}
+                onBlur={() => {
+                  touch('mobile');
+                  if (mobile.trim()) setMobile(normalizeIndianMobile(mobile));
+                }}
+                placeholder="10-digit mobile"
+              />
+              <FieldError error={showErr('mobile')} />
+            </div>
+            <div className={`field${showErr('email') ? ' has-error' : ''}`}>
+              <label>Email</label>
+              <input
+                type="email"
+                value={email}
+                aria-invalid={Boolean(showErr('email'))}
+                onChange={(e) => setEmail(e.target.value)}
+                onBlur={() => {
+                  touch('email');
+                  if (email.trim()) setEmail(normalizeEmail(email));
+                }}
+                placeholder="name@company.com"
+              />
+              <FieldError error={showErr('email')} />
+            </div>
             <div className="field">
               <label>Role</label>
               <select value={role} onChange={(e) => { setRole(e.target.value as EmployeeRole); setDepartment(e.target.value); }}>
                 {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
               </select>
             </div>
-            <div className="field"><label>Department</label><input value={department} onChange={(e) => setDepartment(e.target.value)} /></div>
-            <div className="field"><label>Joined Date</label><input type="date" value={joinedDate} onChange={(e) => setJoinedDate(e.target.value)} /></div>
+            <div className={`field${showErr('department') ? ' has-error' : ''}`}>
+              <label>Department</label>
+              <input value={department} aria-invalid={Boolean(showErr('department'))} onChange={(e) => setDepartment(e.target.value)} onBlur={() => touch('department')} />
+              <FieldError error={showErr('department')} />
+            </div>
+            <div className={`field${showErr('joinedDate') ? ' has-error' : ''}`}>
+              <label>Joined Date</label>
+              <input type="date" value={joinedDate} aria-invalid={Boolean(showErr('joinedDate'))} onChange={(e) => setJoinedDate(e.target.value)} onBlur={() => touch('joinedDate')} />
+              <FieldError error={showErr('joinedDate')} />
+            </div>
             <div className="field">
               <label>Today&apos;s Attendance</label>
               <select value={attendanceStatus} onChange={(e) => setAttendanceStatus(e.target.value as AttendanceStatus)}>

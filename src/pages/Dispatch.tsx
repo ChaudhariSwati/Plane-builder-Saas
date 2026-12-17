@@ -1,7 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
+import { FieldError } from '../components/FieldError';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
 import { quotePaymentSummary, remainingQuoteItemsToDispatch } from '../lib/operations';
+import {
+  focusFirstError,
+  normalizeIndianMobile,
+  validateDate,
+  validateMobile,
+  validateQuantity,
+  validateText,
+} from '../lib/validation';
 import type { DispatchLine, DispatchRecord, DispatchStatus } from '../types';
 
 const STATUS_COLOR: Record<DispatchStatus, string> = {
@@ -44,12 +53,54 @@ export default function Dispatch() {
   const [manualCat, setManualCat] = useState('');
   const [manualDesc, setManualDesc] = useState('');
   const [manualQty, setManualQty] = useState('1');
+  const [manualQtyErr, setManualQtyErr] = useState<string | undefined>();
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const selectedQuote = useMemo(() => quotes.find((q) => q.id === quoteId), [quotes, quoteId]);
   const paymentCheck = useMemo(
     () => (selectedQuote ? quotePaymentSummary(selectedQuote, payments) : null),
     [selectedQuote, payments],
   );
+
+  const errors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const custRes = validateText(customerName, 'Customer / Party Name', { required: true, maxLength: 120 });
+    if (!custRes.ok) errs.customerName = custRes.error!;
+    const addrRes = validateText(deliveryAddress, 'Delivery Address', { required: false, maxLength: 300 });
+    if (!addrRes.ok) errs.deliveryAddress = addrRes.error!;
+    const ddRes = validateDate(dispatchDate, 'Dispatch date', {
+      required: true,
+      minDate: selectedQuote?.date,
+      minLabel: selectedQuote ? showDate(selectedQuote.date) : undefined,
+    });
+    if (!ddRes.ok) errs.dispatchDate = ddRes.error!;
+    const dNameRes = validateText(driverName, 'Driver Name', { required: false, maxLength: 100 });
+    if (!dNameRes.ok) errs.driverName = dNameRes.error!;
+    const dmRes = validateMobile(driverMobile, { required: false, label: 'Driver mobile' });
+    if (!dmRes.ok) errs.driverMobile = dmRes.error!;
+    if (ewayBillNo.trim() || ewayBillDate) {
+      const ewRes = validateDate(ewayBillDate, 'E-Way Bill Date', {
+        required: Boolean(ewayBillNo.trim()),
+        minDate: selectedQuote?.date,
+        minLabel: selectedQuote ? showDate(selectedQuote.date) : undefined,
+      });
+      if (!ewRes.ok) errs.ewayBillDate = ewRes.error!;
+    }
+    if (!lines.length) {
+      errs.lines = 'Add at least one item to dispatch';
+    } else {
+      for (const l of lines) {
+        const qRes = validateQuantity(l.qty, `Qty (${l.cat})`, { allowZero: false });
+        if (!qRes.ok) errs[`line_${l.id}`] = qRes.error!;
+      }
+    }
+    return errs;
+  }, [customerName, deliveryAddress, dispatchDate, selectedQuote, driverName, driverMobile, ewayBillNo, ewayBillDate, lines]);
+
+  const showErr = (k: string) => (submitted || touched[k] ? errors[k] : undefined);
+  const touch = (k: string) => setTouched((prev) => ({ ...prev, [k]: true }));
 
   function loadFromQuote(qId: string) {
     setQuoteId(qId);
@@ -77,6 +128,9 @@ export default function Dispatch() {
     setStatus('Ready');
     setNotes('');
     setLines([]);
+    setTouched({});
+    setSubmitted(false);
+    setManualQtyErr(undefined);
   }
 
   function editDispatch(d: DispatchRecord) {
@@ -94,10 +148,16 @@ export default function Dispatch() {
     setStatus(d.status);
     setNotes(d.notes);
     setLines(structuredClone(d.items));
+    setTouched({});
+    setSubmitted(false);
+    setManualQtyErr(undefined);
   }
 
   function addManualLine() {
     if (!manualCat.trim() && !manualDesc.trim()) return toast('Enter Cat No. or description');
+    const qtyRes = validateQuantity(manualQty, 'Quantity', { allowZero: false });
+    setManualQtyErr(qtyRes.error);
+    if (!qtyRes.ok) return toast(qtyRes.error!);
     const matchInv = inventory.find((i) => i.cat.toUpperCase() === manualCat.trim().toUpperCase());
     setLines((prev) => [
       ...prev,
@@ -106,22 +166,28 @@ export default function Dispatch() {
         inventoryItemId: matchInv?.id,
         cat: manualCat.trim().toUpperCase() || 'ITEM',
         desc: manualDesc.trim() || matchInv?.name || 'Dispatch item',
-        qty: Math.max(1, num(manualQty)),
+        qty: qtyRes.value,
       },
     ]);
     setManualCat('');
     setManualDesc('');
     setManualQty('1');
+    setManualQtyErr(undefined);
   }
 
   async function saveDispatch(e: React.FormEvent) {
     e.preventDefault();
-    if (!customerName.trim()) return toast('Customer name is required');
-    if (!lines.length) return toast('Add at least one item to dispatch ("kya kya dia")');
+    setSubmitted(true);
+    const first = Object.values(errors)[0];
+    if (first) {
+      requestAnimationFrame(() => focusFirstError(formRef.current));
+      return toast(first);
+    }
 
     const now = new Date().toISOString();
     const existing = editingId ? dispatches.find((d) => d.id === editingId) : undefined;
     const challanNo = existing?.challanNo || (await takeDispatchNumber());
+    const cleanDriverMobile = driverMobile.trim() ? normalizeIndianMobile(driverMobile) : '';
 
     const record: DispatchRecord = {
       id: existing?.id ?? uid(),
@@ -132,7 +198,7 @@ export default function Dispatch() {
       items: lines.filter((l) => l.qty > 0),
       driverId: driverId || undefined,
       driverName: driverName.trim(),
-      driverMobile: driverMobile.trim(),
+      driverMobile: cleanDriverMobile,
       vehicleNo: vehicleNo.trim().toUpperCase(),
       ewayBillNo: ewayBillNo.trim(),
       ewayBillDate,
@@ -166,7 +232,7 @@ export default function Dispatch() {
 
       <section className="card">
         <h2>{editingId ? 'Update Dispatch Challan' : 'Create Dispatch Challan'}</h2>
-        <form onSubmit={saveDispatch}>
+        <form ref={formRef} onSubmit={saveDispatch} noValidate>
           <div className="two-col">
             <div className="field">
               <label>Link Quotation (optional)</label>
@@ -185,17 +251,36 @@ export default function Dispatch() {
                 {Object.keys(STATUS_COLOR).map((st) => <option key={st} value={st}>{st}</option>)}
               </select>
             </div>
-            <div className="field">
+            <div className={`field${showErr('customerName') ? ' has-error' : ''}`}>
               <label>Customer / Party Name <span className="req">*</span></label>
-              <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
+              <input
+                value={customerName}
+                aria-invalid={Boolean(showErr('customerName'))}
+                onChange={(e) => setCustomerName(e.target.value)}
+                onBlur={() => touch('customerName')}
+              />
+              <FieldError error={showErr('customerName')} />
             </div>
-            <div className="field">
+            <div className={`field${showErr('dispatchDate') ? ' has-error' : ''}`}>
               <label>Dispatch Date</label>
-              <input type="date" value={dispatchDate} onChange={(e) => setDispatchDate(e.target.value)} />
+              <input
+                type="date"
+                value={dispatchDate}
+                aria-invalid={Boolean(showErr('dispatchDate'))}
+                onChange={(e) => setDispatchDate(e.target.value)}
+                onBlur={() => touch('dispatchDate')}
+              />
+              <FieldError error={showErr('dispatchDate')} />
             </div>
-            <div className="field full-span">
+            <div className={`field full-span${showErr('deliveryAddress') ? ' has-error' : ''}`}>
               <label>Delivery Address</label>
-              <input value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} />
+              <input
+                value={deliveryAddress}
+                aria-invalid={Boolean(showErr('deliveryAddress'))}
+                onChange={(e) => setDeliveryAddress(e.target.value)}
+                onBlur={() => touch('deliveryAddress')}
+              />
+              <FieldError error={showErr('deliveryAddress')} />
             </div>
           </div>
 
@@ -226,13 +311,31 @@ export default function Dispatch() {
                 ))}
               </select>
             </div>
-            <div className="field">
+            <div className={`field${showErr('driverName') ? ' has-error' : ''}`}>
               <label>Driver Name</label>
-              <input value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Driver full name" />
+              <input
+                value={driverName}
+                aria-invalid={Boolean(showErr('driverName'))}
+                onChange={(e) => setDriverName(e.target.value)}
+                onBlur={() => touch('driverName')}
+                placeholder="Driver full name"
+              />
+              <FieldError error={showErr('driverName')} />
             </div>
-            <div className="field">
+            <div className={`field${showErr('driverMobile') ? ' has-error' : ''}`}>
               <label>Driver Mobile</label>
-              <input value={driverMobile} inputMode="tel" onChange={(e) => setDriverMobile(e.target.value)} placeholder="Driver contact no." />
+              <input
+                value={driverMobile}
+                inputMode="tel"
+                aria-invalid={Boolean(showErr('driverMobile'))}
+                onChange={(e) => setDriverMobile(e.target.value)}
+                onBlur={() => {
+                  touch('driverMobile');
+                  if (driverMobile.trim()) setDriverMobile(normalizeIndianMobile(driverMobile));
+                }}
+                placeholder="10-digit mobile (optional)"
+              />
+              <FieldError error={showErr('driverMobile')} />
             </div>
             <div className="field">
               <label>Vehicle Number</label>
@@ -242,9 +345,16 @@ export default function Dispatch() {
               <label>E-Way Bill Number</label>
               <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit E-Way bill no." />
             </div>
-            <div className="field">
+            <div className={`field${showErr('ewayBillDate') ? ' has-error' : ''}`}>
               <label>E-Way Bill Date</label>
-              <input type="date" value={ewayBillDate} onChange={(e) => setEwayBillDate(e.target.value)} />
+              <input
+                type="date"
+                value={ewayBillDate}
+                aria-invalid={Boolean(showErr('ewayBillDate'))}
+                onChange={(e) => setEwayBillDate(e.target.value)}
+                onBlur={() => touch('ewayBillDate')}
+              />
+              <FieldError error={showErr('ewayBillDate')} />
             </div>
           </div>
 
@@ -252,12 +362,30 @@ export default function Dispatch() {
           <div className="inline-form" style={{ marginBottom: 10 }}>
             <div className="field"><label>Cat No. / Item</label><input value={manualCat} onChange={(e) => setManualCat(e.target.value)} placeholder="Cat No. or Panel" /></div>
             <div className="field"><label>Description</label><input value={manualDesc} onChange={(e) => setManualDesc(e.target.value)} placeholder="400A PCC Panel / MCCB" /></div>
-            <div className="field" style={{ maxWidth: 90 }}><label>Qty</label><input type="number" min={1} value={manualQty} onChange={(e) => setManualQty(e.target.value)} /></div>
+            <div className={`field${manualQtyErr ? ' has-error' : ''}`} style={{ maxWidth: 110 }}>
+              <label>Qty</label>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={manualQty}
+                aria-invalid={Boolean(manualQtyErr)}
+                onChange={(e) => {
+                  setManualQty(e.target.value);
+                  setManualQtyErr(undefined);
+                }}
+                onBlur={() => setManualQtyErr(validateQuantity(manualQty, 'Quantity', { allowZero: false }).error)}
+              />
+              <FieldError error={manualQtyErr} />
+            </div>
             <button type="button" className="btn small" onClick={addManualLine}>+ Add Item</button>
           </div>
 
           {lines.length === 0 ? (
-            <div className="empty">No items added yet. Link a quotation or add items above.</div>
+            <div>
+              <div className="empty">No items added yet. Link a quotation or add items above.</div>
+              {submitted && <FieldError error={errors.lines} />}
+            </div>
           ) : (
             <div className="table-wrap">
               <table className="items">
@@ -273,14 +401,18 @@ export default function Dispatch() {
                         <input
                           className="mini"
                           type="number"
-                          min={0}
+                          min={1}
+                          step={1}
                           value={line.qty}
+                          aria-invalid={Boolean(errors[`line_${line.id}`])}
                           onChange={(e) =>
                             setLines((prev) =>
-                              prev.map((x) => (x.id === line.id ? { ...x, qty: Math.max(0, num(e.target.value)) } : x)),
+                              prev.map((x) => (x.id === line.id ? { ...x, qty: num(e.target.value) } : x)),
                             )
                           }
+                          onBlur={() => touch(`line_${line.id}`)}
                         />
+                        <FieldError error={showErr(`line_${line.id}`)} />
                       </td>
                       <td>
                         <button

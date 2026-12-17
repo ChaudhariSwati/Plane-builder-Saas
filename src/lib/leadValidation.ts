@@ -15,6 +15,13 @@ import {
   lookupIndiaPincode,
   normalizeLocationToken,
 } from './locations';
+import {
+  normalizeEmail,
+  normalizeIndianMobile,
+  validateEmail as validateSharedEmail,
+  validatePincode as validateSharedPincode,
+  validateText,
+} from './validation';
 
 export type LeadContactField =
   | 'customerName'
@@ -44,9 +51,7 @@ export interface LeadContactInput {
   pincode: string;
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const INDIA_MOBILE_RE = /^[6-9]\d{9}$/;
-const INDIA_PINCODE_RE = /^[1-9]\d{5}$/;
 
 export function digitsOnly(value: string): string {
   return value.replace(/\D/g, '');
@@ -66,21 +71,25 @@ export function validatePhoneNumber(
   if (!trimmed) {
     return required ? 'Mobile number is required' : null;
   }
-  if (!/^\d+$/.test(trimmed)) {
-    return 'Enter digits only';
-  }
   const iso2 = (countryIso2 || DEFAULT_COUNTRY).trim().toUpperCase();
   if (!isSupportedCountry(iso2)) {
     return 'Select a valid country code';
   }
   if (iso2 === 'IN') {
-    if (!INDIA_MOBILE_RE.test(trimmed)) {
+    const normalized = normalizeIndianMobile(trimmed);
+    if (!/^\d+$/.test(normalized)) {
+      return 'Enter digits only';
+    }
+    if (!INDIA_MOBILE_RE.test(normalized)) {
       return 'India mobile must be 10 digits starting with 6-9';
     }
-    if (!isValidPhoneNumber(trimmed, 'IN')) {
+    if (!isValidPhoneNumber(normalized, 'IN')) {
       return 'Enter a valid India mobile number';
     }
     return null;
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return 'Enter digits only';
   }
   if (!isValidPhoneNumber(trimmed, iso2)) {
     return `Enter a valid ${iso2} phone number`;
@@ -128,12 +137,8 @@ export function parseLegacyPhone(
 }
 
 export function validateEmailAddress(email: string): string | null {
-  const trimmed = email.trim();
-  if (!trimmed) return null;
-  if (!EMAIL_RE.test(trimmed)) {
-    return 'Enter a valid email address (e.g. name@domain.tld)';
-  }
-  return null;
+  const res = validateSharedEmail(normalizeEmail(email), { required: false });
+  return res.ok ? null : (res.error ?? 'Enter a valid email address');
 }
 
 export function validatePincode(
@@ -153,7 +158,8 @@ export function validatePincode(
     return null;
   }
 
-  if (!INDIA_PINCODE_RE.test(trimmed)) {
+  const basePin = validateSharedPincode(trimmed, { required: false });
+  if (!basePin.ok) {
     return 'Indian pincode must be 6 digits and cannot start with 0';
   }
   const info = lookupIndiaPincode(trimmed);
@@ -179,8 +185,9 @@ export function validateLeadContactSync(input: LeadContactInput): LeadFieldError
   const mobileCountry = (input.mobileCountry || DEFAULT_COUNTRY).trim().toUpperCase();
   const alternateCountry = (input.alternateCountry || mobileCountry || DEFAULT_COUNTRY).trim().toUpperCase();
 
-  if (!input.customerName.trim()) {
-    errors.customerName = 'Customer / business name is required';
+  const nameRes = validateText(input.customerName, 'Customer / business name', { required: true, maxLength: 120 });
+  if (!nameRes.ok) {
+    errors.customerName = nameRes.error;
   }
 
   const mobileErr = validatePhoneNumber(input.mobile, mobileCountry, true);

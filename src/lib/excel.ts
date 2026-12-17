@@ -1,7 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { PriceRow, Quote } from '../types';
 import { catKey, num } from './format';
-import { lineTotals, quoteTotals } from './pricing';
+import { lineTotals, quoteTaxBreakdown } from './pricing';
 
 export interface SheetPreview {
   headers: string[];
@@ -82,24 +82,78 @@ export function exportPriceList(name: string, rows: PriceRow[]) {
   XLSX.writeFile(wb, `${name.replace(/[^\w\- ]+/g, '')}.xlsx`);
 }
 
-export function exportQuoteExcel(q: Quote) {
-  const t = quoteTotals(q);
-  const rows: (string | number)[][] = [
-    ['Quotation', q.number, 'Date', q.date],
-    ['Party', q.party.name],
+export function buildQuoteExcelRows(q: Quote, companyGstin?: string): (string | number)[][] {
+  const t = quoteTaxBreakdown(q, companyGstin);
+  const metaRow: (string | number)[] = ['Quotation', q.number, 'Date', q.date];
+  if (q.validUntil) metaRow.push('Valid Until', q.validUntil);
+  const taxRows: (string | number)[][] =
+    q.gstRate > 0
+      ? t.taxType === 'igst'
+        ? [['', '', '', '', '', '', '', '', '', '', `IGST ${t.igstRate}%`, t.igst]]
+        : [
+            ['', '', '', '', '', '', '', '', '', '', `CGST ${t.cgstRate}%`, t.cgst],
+            ['', '', '', '', '', '', '', '', '', '', `SGST ${t.sgstRate}%`, t.sgst],
+          ]
+      : [];
+  const termsLines = (q.terms ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+
+  const itemRows: (string | number)[][] = [];
+  let sr = 0;
+  for (const it of q.items) {
+    if (it.kind === 'section') {
+      itemRows.push(['', '', it.desc || 'Section', 'SECTION', '', '', '', '', '', '', '', '']);
+      continue;
+    }
+    sr += 1;
+    const lt = lineTotals(it);
+    itemRows.push([
+      sr,
+      it.custom ? 'Custom' : it.cat,
+      it.desc,
+      it.brand,
+      it.hsn || '',
+      it.unit || 'Nos',
+      it.qty,
+      it.mrp,
+      lt.mrpTotal,
+      it.disc,
+      lt.netRate,
+      lt.amount,
+    ]);
+  }
+
+  return [
+    metaRow,
+    ['Party', q.party.name, ...(q.party.gstin ? ['GSTIN', q.party.gstin] : [])],
     [],
-    ['Sr', 'Cat No.', 'Description', 'Brand', 'Qty', 'MRP', 'Total MRP', 'Disc %', 'Net Rate', 'Amount'],
-    ...q.items.map((it, i) => {
-      const lt = lineTotals(it);
-      return [i + 1, it.cat, it.desc, it.brand, it.qty, it.mrp, lt.mrpTotal, it.disc, lt.netRate, lt.amount];
-    }),
+    ['Sr', 'Cat No.', 'Description', 'Brand / Type', 'HSN', 'Unit', 'Qty', 'Rate', 'Total MRP', 'Disc %', 'Net Rate', 'Amount'],
+    ...itemRows,
     [],
-    ['', '', '', '', '', '', '', '', 'Net amount', t.net],
-    ['', '', '', '', '', '', '', '', `GST ${q.gstRate}%`, t.gst],
-    ['', '', '', '', '', '', '', '', 'Grand total', t.grand],
+    ['', '', '', '', '', '', '', '', '', '', 'Net amount', t.net],
+    ...taxRows,
+    ['', '', '', '', '', '', '', '', '', '', 'Grand total', t.grand],
+    ...(q.notes ? [[], ['Notes', q.notes]] : []),
+    ...(termsLines.length ? [[], ['Terms & Conditions'], ...termsLines.map((line, i) => [`${i + 1}. ${line}`])] : []),
   ];
+}
+
+export function exportQuoteExcel(q: Quote, companyGstin?: string) {
+  const rows = buildQuoteExcelRows(q, companyGstin);
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 50 }, { wch: 18 }, { wch: 6 }, { wch: 10 }, { wch: 11 }, { wch: 8 }, { wch: 11 }, { wch: 12 }];
+  ws['!cols'] = [
+    { wch: 5 },
+    { wch: 16 },
+    { wch: 50 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 8 },
+    { wch: 7 },
+    { wch: 10 },
+    { wch: 11 },
+    { wch: 8 },
+    { wch: 11 },
+    { wch: 12 },
+  ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Quotation');
   XLSX.writeFile(wb, `${q.number.replace(/[^\w\- ]+/g, '')}.xlsx`);

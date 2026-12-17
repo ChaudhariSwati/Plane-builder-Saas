@@ -1,0 +1,528 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { inr } from '../lib/format';
+import type { DashboardAnalytics } from '../lib/operations';
+
+interface AnimatedNumberProps {
+  value: number;
+  formatter?: (n: number) => string;
+  durationMs?: number;
+}
+
+export function AnimatedNumber({ value, formatter, durationMs = 520 }: AnimatedNumberProps) {
+  const [display, setDisplay] = useState(value);
+  const prevRef = useRef(value);
+
+  useEffect(() => {
+    const start = prevRef.current;
+    const end = value;
+    prevRef.current = value;
+    if (start === end) {
+      setDisplay(end);
+      return;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setDisplay(end);
+      return;
+    }
+
+    let rafId = 0;
+    const t0 = performance.now();
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - t0) / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setDisplay(start + (end - start) * eased);
+      if (progress < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setDisplay(end);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [value, durationMs]);
+
+  return <>{formatter ? formatter(Math.round(display)) : Math.round(display).toLocaleString('en-IN')}</>;
+}
+
+interface KpiSparklineProps {
+  values: number[];
+  color: string;
+}
+
+export function KpiSparkline({ values, color }: KpiSparklineProps) {
+  const gradId = useId();
+  const safe = values.length > 1 ? values : [0, ...(values.length ? values : [0])];
+  const max = Math.max(1, ...safe);
+  const w = 88;
+  const h = 28;
+  const padY = 3;
+
+  const points = safe.map((v, idx) => {
+    const x = (idx / (safe.length - 1)) * w;
+    const y = h - padY - (Math.max(0, v) / max) * (h - padY * 2);
+    return { x, y };
+  });
+
+  const linePath = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L${w},${h} L0,${h} Z`;
+  const last = points[points.length - 1];
+
+  return (
+    <svg className="kpi-spark" viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.22" />
+          <stop offset="100%" stopColor={color} stopOpacity="0.01" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#${gradId})`} />
+      <path
+        d={linePath}
+        fill="none"
+        stroke={color}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="svg-draw"
+      />
+      <circle cx={last.x} cy={last.y} r="2.75" fill={color} />
+    </svg>
+  );
+}
+
+interface CashflowPipelineChartProps {
+  analytics: DashboardAnalytics;
+}
+
+export function CashflowPipelineChart({ analytics }: CashflowPipelineChartProps) {
+  const [tab, setTab] = useState<'trend' | 'pipeline'>('trend');
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const { dailyTrend, quotePipeline, leadBreakdown } = analytics;
+  const maxMoney = useMemo(
+    () => Math.max(1000, ...dailyTrend.flatMap((d) => [d.quoted, d.collected])),
+    [dailyTrend],
+  );
+  const hasActivity = dailyTrend.some((d) => d.quoted > 0 || d.collected > 0 || d.followUps > 0);
+  const totalQuotes = quotePipeline.reduce((s, p) => s + p.count, 0);
+
+  const w = 480;
+  const h = 186;
+  const padL = 8;
+  const padR = 8;
+  const padT = 14;
+  const padB = 26;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const slotW = plotW / Math.max(1, dailyTrend.length);
+
+  const collectedPoints = dailyTrend.map((d, i) => {
+    const cx = padL + i * slotW + slotW / 2;
+    const cy = padT + plotH - (d.collected / maxMoney) * plotH;
+    return { x: cx, y: cy };
+  });
+  const collectedLine = collectedPoints
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    .join(' ');
+
+  const hovered = hoverIdx !== null ? dailyTrend[hoverIdx] : null;
+
+  return (
+    <section className="dash-card chart-card">
+      <div className="dash-card-head">
+        <div>
+          <h2>{tab === 'trend' ? '7-Day Cashflow & Quotes' : 'Sales & Lead Pipeline'}</h2>
+          <div className="small muted">
+            {tab === 'trend'
+              ? 'Daily quoted value vs collections received'
+              : `${totalQuotes} quotes · ${leadBreakdown.overdue + leadBreakdown.today} urgent follow-ups`}
+          </div>
+        </div>
+        <div className="seg-tabs" role="tablist" aria-label="Activity chart mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'trend'}
+            className={tab === 'trend' ? 'on' : ''}
+            onClick={() => setTab('trend')}
+          >
+            7 Days
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'pipeline'}
+            className={tab === 'pipeline' ? 'on' : ''}
+            onClick={() => setTab('pipeline')}
+          >
+            Pipeline
+          </button>
+        </div>
+      </div>
+
+      {tab === 'trend' ? (
+        <div className="chart-stage">
+          <div className="chart-legend-row">
+            <span><i className="leg-box blue" /> Quoted Value</span>
+            <span><i className="leg-dot green" /> Collected</span>
+            {hovered && (
+              <span className="chart-hover-pill">
+                <strong>{hovered.label}:</strong> Quoted {inr(hovered.quoted)} · Paid {inr(hovered.collected)}
+                {hovered.followUps > 0 ? ` · ${hovered.followUps} follow-up${hovered.followUps === 1 ? '' : 's'}` : ''}
+              </span>
+            )}
+          </div>
+          <svg className="dash-svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label="7-Day Quoted and Collected Chart">
+            {[0.25, 0.5, 0.75, 1].map((frac) => {
+              const y = padT + plotH * (1 - frac);
+              return (
+                <line
+                  key={frac}
+                  x1={padL}
+                  y1={y}
+                  x2={w - padR}
+                  y2={y}
+                  stroke="#eef2f7"
+                  strokeDasharray="3 3"
+                />
+              );
+            })}
+            <line x1={padL} y1={padT + plotH} x2={w - padR} y2={padT + plotH} stroke="#e5e7eb" />
+
+            {dailyTrend.map((d, i) => {
+              const barW = Math.min(26, slotW * 0.42);
+              const xCenter = padL + i * slotW + slotW / 2;
+              const quotedH = Math.max(d.quoted > 0 ? 4 : 0, (d.quoted / maxMoney) * plotH);
+              const yBar = padT + plotH - quotedH;
+              const isHover = hoverIdx === i;
+
+              return (
+                <g
+                  key={d.date}
+                  className="chart-col-group"
+                  onMouseEnter={() => setHoverIdx(i)}
+                  onMouseLeave={() => setHoverIdx(null)}
+                >
+                  <rect
+                    x={padL + i * slotW}
+                    y={padT}
+                    width={slotW}
+                    height={plotH + padB}
+                    fill={isHover ? 'rgba(29, 78, 216, 0.05)' : 'transparent'}
+                    rx="6"
+                  />
+                  <rect
+                    x={xCenter - barW / 2}
+                    y={yBar}
+                    width={barW}
+                    height={quotedH}
+                    rx="4"
+                    fill={isHover ? '#1e40af' : '#93c5fd'}
+                    className="svg-bar-grow"
+                  />
+                  <text
+                    x={xCenter}
+                    y={h - 6}
+                    textAnchor="middle"
+                    fontSize="11"
+                    fill={isHover ? '#1d4ed8' : '#6b7280'}
+                    fontWeight={isHover ? '600' : '400'}
+                  >
+                    {d.label}
+                  </text>
+                </g>
+              );
+            })}
+
+            <path
+              d={collectedLine}
+              fill="none"
+              stroke="#047857"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="svg-draw"
+            />
+            {collectedPoints.map((p, i) => (
+              <circle
+                key={dailyTrend[i].date}
+                cx={p.x}
+                cy={p.y}
+                r={hoverIdx === i ? 5 : 3.5}
+                fill="#fff"
+                stroke="#047857"
+                strokeWidth="2.2"
+              />
+            ))}
+          </svg>
+          {!hasActivity && (
+            <div className="chart-empty-note">
+              Create quotations or log payments to populate the 7-day trend graph.
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="pipeline-bars">
+          {quotePipeline.map((p) => {
+            const pct = totalQuotes > 0 ? Math.round((p.count / totalQuotes) * 100) : 0;
+            const tone =
+              p.status === 'Approved'
+                ? 'green'
+                : p.status === 'Sent'
+                  ? 'blue'
+                  : p.status === 'Revised'
+                    ? 'amber'
+                    : p.status === 'Rejected'
+                      ? 'red'
+                      : 'gray';
+            return (
+              <div key={p.status} className="pipe-row">
+                <div className="pipe-meta">
+                  <span className="strong">{p.status}</span>
+                  <span className="muted">
+                    {p.count} ({pct}%) · {inr(p.amount)}
+                  </span>
+                </div>
+                <div className="meter-track">
+                  <div className={`meter-fill ${tone}`} style={{ width: `${Math.max(p.count > 0 ? 6 : 0, pct)}%` }} />
+                </div>
+              </div>
+            );
+          })}
+          <div className="lead-pill-strip">
+            <span className="badge red">Overdue: {leadBreakdown.overdue}</span>
+            <span className="badge amber">Today: {leadBreakdown.today}</span>
+            <span className="badge blue">Upcoming: {leadBreakdown.upcoming}</span>
+            <span className="badge green">Won/Closed: {leadBreakdown.closed}</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface HealthDonutChartProps {
+  analytics: DashboardAnalytics;
+}
+
+export function HealthDonutChart({ analytics }: HealthDonutChartProps) {
+  const [tab, setTab] = useState<'receivables' | 'health'>('receivables');
+  const [activeSlice, setActiveSlice] = useState<'collected' | 'pending' | null>(null);
+
+  const { receivables, stockHealth, complaintPriority } = analytics;
+  const totalExposure = receivables.collected + receivables.pending;
+
+  const size = 148;
+  const stroke = 16;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const collectedFrac = totalExposure > 0 ? receivables.collected / totalExposure : 0;
+  const pendingFrac = totalExposure > 0 ? receivables.pending / totalExposure : 0;
+  const collectedLen = collectedFrac * circ;
+  const pendingLen = pendingFrac * circ;
+
+  return (
+    <section className="dash-card chart-card">
+      <div className="dash-card-head">
+        <div>
+          <h2>{tab === 'receivables' ? 'Receivables Breakdown' : 'Stock & Service Health'}</h2>
+          <div className="small muted">
+            {tab === 'receivables'
+              ? `${receivables.collectionRatePct}% collected of ${inr(totalExposure)}`
+              : `${stockHealth.total} inventory SKUs · ${complaintPriority.total} active tickets`}
+          </div>
+        </div>
+        <div className="seg-tabs" role="tablist" aria-label="Health chart mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'receivables'}
+            className={tab === 'receivables' ? 'on' : ''}
+            onClick={() => setTab('receivables')}
+          >
+            Receivables
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'health'}
+            className={tab === 'health' ? 'on' : ''}
+            onClick={() => setTab('health')}
+          >
+            Operations
+          </button>
+        </div>
+      </div>
+
+      {tab === 'receivables' ? (
+        <div className="donut-wrap">
+          <div className="donut-box">
+            <svg viewBox={`0 0 ${size} ${size}`} className="donut-svg" role="img" aria-label="Collected vs Pending Receivables Donut">
+              <circle
+                cx={size / 2}
+                cy={size / 2}
+                r={r}
+                fill="none"
+                stroke="#eef2f7"
+                strokeWidth={stroke}
+              />
+              {totalExposure > 0 && (
+                <>
+                  <circle
+                    cx={size / 2}
+                    cy={size / 2}
+                    r={r}
+                    fill="none"
+                    stroke="#047857"
+                    strokeWidth={activeSlice === 'collected' ? stroke + 3 : stroke}
+                    strokeDasharray={`${collectedLen} ${circ}`}
+                    strokeDashoffset={0}
+                    strokeLinecap={collectedFrac > 0.02 && collectedFrac < 0.99 ? 'round' : 'butt'}
+                    transform={`rotate(-90 ${size / 2} ${size / 2})`}
+                    className="donut-arc"
+                    onMouseEnter={() => setActiveSlice('collected')}
+                    onMouseLeave={() => setActiveSlice(null)}
+                  />
+                  <circle
+                    cx={size / 2}
+                    cy={size / 2}
+                    r={r}
+                    fill="none"
+                    stroke="#1d4ed8"
+                    strokeWidth={activeSlice === 'pending' ? stroke + 3 : stroke}
+                    strokeDasharray={`${pendingLen} ${circ}`}
+                    strokeDashoffset={-collectedLen}
+                    strokeLinecap={pendingFrac > 0.02 && pendingFrac < 0.99 ? 'round' : 'butt'}
+                    transform={`rotate(-90 ${size / 2} ${size / 2})`}
+                    className="donut-arc"
+                    onMouseEnter={() => setActiveSlice('pending')}
+                    onMouseLeave={() => setActiveSlice(null)}
+                  />
+                </>
+              )}
+            </svg>
+            <div className="donut-center">
+              <strong style={{ color: activeSlice === 'collected' ? 'var(--green)' : 'var(--brand)' }}>
+                {activeSlice === 'collected'
+                  ? inr(receivables.collected)
+                  : activeSlice === 'pending'
+                    ? inr(receivables.pending)
+                    : `${receivables.collectionRatePct}%`}
+              </strong>
+              <small>
+                {activeSlice === 'collected'
+                  ? 'Collected'
+                  : activeSlice === 'pending'
+                    ? 'Pending'
+                    : 'Collected'}
+              </small>
+            </div>
+          </div>
+
+          <div className="donut-legend">
+            <div
+              className={`legend-item${activeSlice === 'collected' ? ' active' : ''}`}
+              onMouseEnter={() => setActiveSlice('collected')}
+              onMouseLeave={() => setActiveSlice(null)}
+            >
+              <span className="dash-dot green" />
+              <div>
+                <div className="small muted">Total Collected</div>
+                <strong>{inr(receivables.collected)}</strong>
+              </div>
+            </div>
+            <div
+              className={`legend-item${activeSlice === 'pending' ? ' active' : ''}`}
+              onMouseEnter={() => setActiveSlice('pending')}
+              onMouseLeave={() => setActiveSlice(null)}
+            >
+              <span className="dash-dot blue" />
+              <div>
+                <div className="small muted">Pending Balance</div>
+                <strong>{inr(receivables.pending)}</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="pipeline-bars">
+          <div className="pipe-row">
+            <div className="pipe-meta">
+              <span className="strong">Inventory Stock Status</span>
+              <span className="muted">
+                {stockHealth.healthy} healthy · {stockHealth.low} low · {stockHealth.outOfStock} empty
+              </span>
+            </div>
+            <div className="stacked-bar">
+              {stockHealth.total > 0 ? (
+                <>
+                  <div
+                    className="meter-fill green"
+                    style={{ width: `${(stockHealth.healthy / stockHealth.total) * 100}%` }}
+                    title={`Healthy: ${stockHealth.healthy}`}
+                  />
+                  <div
+                    className="meter-fill amber"
+                    style={{ width: `${(stockHealth.low / stockHealth.total) * 100}%` }}
+                    title={`Low: ${stockHealth.low}`}
+                  />
+                  <div
+                    className="meter-fill red"
+                    style={{ width: `${(stockHealth.outOfStock / stockHealth.total) * 100}%` }}
+                    title={`Out of stock: ${stockHealth.outOfStock}`}
+                  />
+                </>
+              ) : (
+                <div className="meter-fill gray" style={{ width: '100%' }} />
+              )}
+            </div>
+          </div>
+
+          <div className="pipe-row">
+            <div className="pipe-meta">
+              <span className="strong">Open Complaints Priority</span>
+              <span className="muted">
+                {complaintPriority.critical} critical · {complaintPriority.high} high · {complaintPriority.medium + complaintPriority.low} normal
+              </span>
+            </div>
+            <div className="stacked-bar">
+              {complaintPriority.total > 0 ? (
+                <>
+                  <div
+                    className="meter-fill red"
+                    style={{ width: `${(complaintPriority.critical / complaintPriority.total) * 100}%` }}
+                    title={`Critical: ${complaintPriority.critical}`}
+                  />
+                  <div
+                    className="meter-fill amber"
+                    style={{ width: `${(complaintPriority.high / complaintPriority.total) * 100}%` }}
+                    title={`High: ${complaintPriority.high}`}
+                  />
+                  <div
+                    className="meter-fill blue"
+                    style={{
+                      width: `${((complaintPriority.medium + complaintPriority.low) / complaintPriority.total) * 100}%`,
+                    }}
+                    title={`Medium/Low: ${complaintPriority.medium + complaintPriority.low}`}
+                  />
+                </>
+              ) : (
+                <div className="meter-fill green" style={{ width: '100%' }} />
+              )}
+            </div>
+          </div>
+
+          <div className="lead-pill-strip">
+            <span className="badge green">Healthy SKUs: {stockHealth.healthy}</span>
+            <span className="badge amber">Low Stock: {stockHealth.low}</span>
+            <span className="badge red">Critical Tickets: {complaintPriority.critical}</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
