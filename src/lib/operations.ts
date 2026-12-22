@@ -1,13 +1,20 @@
-import { addDaysISO, catKey, round2, todayISO, uid } from './format';
+import { addDaysISO, catKey, inr, round2, showDate, todayISO, uid } from './format';
+import { collectHrmsNotifications, currentTimeHHMM } from './hrms';
 import { quoteTotals } from './pricing';
+import { validateEwayBillNo } from './validation';
 import type {
+  AttendanceRecord,
   Complaint,
+  ComplaintPriority,
   DispatchLine,
   DispatchRecord,
+  DispatchStatus,
   Employee,
   FollowUpOutcome,
+  Holiday,
   InventoryItem,
   Lead,
+  LeaveRequest,
   Party,
   PaymentRecord,
   Quote,
@@ -478,10 +485,12 @@ export function searchWorkspace(
 
 export interface WorkspaceNotification {
   id: string;
+  category: 'payment' | 'inventory' | 'followup' | 'complaint' | 'attendance';
   severity: 'warn' | 'info' | 'danger';
   title: string;
   detail: string;
   to: string;
+  fingerprint: string;
 }
 
 /** Collects actionable operational notifications across all CRM modules. */
@@ -492,55 +501,58 @@ export function collectNotifications(
     payments: PaymentRecord[];
     inventory: InventoryItem[];
     complaints: Complaint[];
+    employees?: Employee[];
+    attendance?: AttendanceRecord[];
+    leaveRequests?: LeaveRequest[];
+    holidays?: Holiday[];
   },
   today: string,
+  nowISO?: string,
 ): WorkspaceNotification[] {
   const alerts: WorkspaceNotification[] = [];
+  const nowMs = nowISO ? Date.parse(nowISO) : Date.parse(`${today}T23:59:59Z`);
 
   for (const lead of data.leads) {
     const urgency = followUpUrgency(lead, today);
     if (urgency === 'overdue' || urgency === 'today') {
       alerts.push({
         id: `fu-${lead.id}`,
+        category: 'followup',
         severity: urgency === 'overdue' ? 'danger' : 'warn',
         title: urgency === 'overdue' ? `Overdue follow-up: ${lead.customerName}` : `Follow-up today: ${lead.customerName}`,
-        detail: `${lead.city} · Due ${lead.nextFollowUpDate}`,
+        detail: `${lead.city || 'No city'} · Due ${showDate(lead.nextFollowUpDate)}`,
         to: `/leads?id=${lead.id}`,
+        fingerprint: `fu:${lead.id}:${lead.nextFollowUpDate}:${urgency}`,
       });
-    }
-    for (const visit of lead.siteVisits) {
-      if (visit.status === 'Scheduled' && visit.scheduledDate <= today) {
-        alerts.push({
-          id: `sv-${visit.id}`,
-          severity: 'info',
-          title: `Site visit scheduled: ${lead.customerName}`,
-          detail: `${visit.scheduledDate} ${visit.scheduledTime || ''} · ${visit.address || lead.city}`.trim(),
-          to: `/leads?id=${lead.id}`,
-        });
-      }
     }
   }
 
   for (const item of data.inventory) {
     if (isLowStock(item)) {
+      const avail = availableStock(item);
       alerts.push({
         id: `inv-${item.id}`,
-        severity: 'warn',
+        category: 'inventory',
+        severity: avail <= 0 ? 'danger' : 'warn',
         title: `Low stock: ${item.cat}`,
-        detail: `${item.name} (${availableStock(item)} ${item.unit} left)`,
+        detail: `${item.name} (${avail} ${item.unit} left, reorder ${item.reorderLevel})`,
         to: '/inventory',
+        fingerprint: `inv:${item.id}:${avail}:${item.reorderLevel}`,
       });
     }
   }
 
   for (const comp of data.complaints) {
-    if (comp.status !== 'Resolved' && comp.status !== 'Closed' && (comp.priority === 'High' || comp.priority === 'Critical')) {
+    const sla = getComplaintSlaStatus(comp, nowMs);
+    if (sla.isOverdue) {
       alerts.push({
         id: `cmp-${comp.id}`,
+        category: 'complaint',
         severity: 'danger',
-        title: `${comp.priority} complaint: ${comp.ticketNo}`,
-        detail: `${comp.customerName} · ${comp.category}`,
+        title: `SLA breached: ${comp.ticketNo} (${comp.priority})`,
+        detail: `${comp.customerName} · ${sla.label}`,
         to: '/complaints',
+        fingerprint: `cmp:${comp.id}:${comp.priority}:${comp.status}:${sla.deadlineISO}`,
       });
     }
   }
@@ -549,18 +561,591 @@ export function collectNotifications(
   for (const quote of latestQuotes) {
     if (quote.status !== 'Approved') continue;
     const summary = quotePaymentSummary(quote, data.payments, data.quotes);
-    if (summary.balanceDue > 0) {
+    if (summary.balanceDue <= 0) continue;
+    const dueDate = getQuotePaymentDueDate(quote);
+    const overdueDays = quoteOverdueDays(quote, summary.balanceDue, today);
+    if (overdueDays > 0) {
       alerts.push({
         id: `pay-${quote.id}`,
-        severity: 'info',
-        title: `Payment pending: ${quote.number}`,
-        detail: `${quote.party.name || 'Customer'} · Due ₹${summary.balanceDue.toLocaleString('en-IN')}`,
-        to: '/payments',
+        category: 'payment',
+        severity: overdueDays > 30 ? 'danger' : 'warn',
+        title: `Overdue payment: ${quote.number}`,
+        detail: `${quote.party.name || 'Customer'} · ${inr(summary.balanceDue)} (${overdueDays}d overdue, due ${showDate(dueDate)})`,
+        to: `/payments?quoteId=${quote.id}`,
+        fingerprint: `pay:${quote.id}:${dueDate}:${summary.balanceDue}`,
       });
     }
   }
 
+  if (data.employees && data.employees.length > 0) {
+    const nowHHMM = nowISO ? currentTimeHHMM(new Date(nowISO)) : undefined;
+    alerts.push(
+      ...collectHrmsNotifications(
+        {
+          employees: data.employees,
+          attendance: data.attendance ?? [],
+          leaveRequests: data.leaveRequests ?? [],
+          holidays: data.holidays ?? [],
+        },
+        today,
+        nowHHMM,
+      ),
+    );
+  }
+
   return alerts;
+}
+
+/** Filters out notifications whose current fingerprint has been dismissed. */
+export function filterUnreadNotifications(
+  notifications: WorkspaceNotification[],
+  dismissed: Record<string, string>,
+): WorkspaceNotification[] {
+  return notifications.filter((n) => dismissed[n.id] !== n.fingerprint);
+}
+
+/** Drops stale dismissed fingerprints for notifications that are resolved or changed. */
+export function pruneDismissedNotifications(
+  notifications: WorkspaceNotification[],
+  dismissed: Record<string, string>,
+): Record<string, string> {
+  const active = new Map(notifications.map((n) => [n.id, n.fingerprint]));
+  const next: Record<string, string> = {};
+  for (const [id, fp] of Object.entries(dismissed)) {
+    if (active.get(id) === fp) next[id] = fp;
+  }
+  return next;
+}
+
+/* ---------- Date utilities ---------- */
+
+/** Returns whole calendar days between fromISO and toISO (toISO - fromISO). */
+export function diffDaysISO(fromISO: string, toISO: string): number {
+  const a = fromISO.slice(0, 10).split('-').map(Number);
+  const b = toISO.slice(0, 10).split('-').map(Number);
+  if (a.length !== 3 || b.length !== 3 || a.some((n) => !Number.isFinite(n)) || b.some((n) => !Number.isFinite(n))) {
+    return 0;
+  }
+  const msA = Date.UTC(a[0], a[1] - 1, a[2]);
+  const msB = Date.UTC(b[0], b[1] - 1, b[2]);
+  return Math.round((msB - msA) / 86_400_000);
+}
+
+function addMonthsISO(iso: string, months: number): string {
+  const parts = iso.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return iso;
+  const targetMonth = parts[1] - 1 + months;
+  const year = parts[0] + Math.floor(targetMonth / 12);
+  const month = ((targetMonth % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const day = Math.min(parts[2], maxDay);
+  return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+}
+
+/* ---------- Payments: due dates, aging, duplicate UTR, WhatsApp reminder ---------- */
+
+export const DEFAULT_PAYMENT_TERM_DAYS = 30;
+
+export function getQuotePaymentDueDate(quote: Pick<Quote, 'date' | 'paymentDueDate'>): string {
+  const explicit = quote.paymentDueDate?.trim();
+  if (explicit) return explicit;
+  return addDaysISO(quote.date, DEFAULT_PAYMENT_TERM_DAYS);
+}
+
+export function quoteOverdueDays(
+  quote: Pick<Quote, 'date' | 'paymentDueDate'>,
+  balanceDue: number,
+  today: string,
+): number {
+  if (balanceDue <= 0) return 0;
+  const dueDate = getQuotePaymentDueDate(quote);
+  return Math.max(0, diffDaysISO(dueDate, today));
+}
+
+export type AgingBucketKey = 'current' | '0-30' | '31-60' | '60+';
+
+export function getAgingBucket(overdueDays: number): AgingBucketKey {
+  if (overdueDays <= 0) return 'current';
+  if (overdueDays <= 30) return '0-30';
+  if (overdueDays <= 60) return '31-60';
+  return '60+';
+}
+
+export interface AgingBucketStat {
+  count: number;
+  amount: number;
+}
+
+export interface PaymentAgingSummary {
+  current: AgingBucketStat;
+  bucket0_30: AgingBucketStat;
+  bucket31_60: AgingBucketStat;
+  bucket60Plus: AgingBucketStat;
+  overdueCount: number;
+  overdueAmount: number;
+}
+
+/** Groups outstanding receivables (excluding Rejected and Paid quotes) into aging buckets. */
+export function buildPaymentAgingBuckets(
+  rows: Array<{ quote: Quote; summary: QuotePaymentSummary }>,
+  today: string,
+): PaymentAgingSummary {
+  const out: PaymentAgingSummary = {
+    current: { count: 0, amount: 0 },
+    bucket0_30: { count: 0, amount: 0 },
+    bucket31_60: { count: 0, amount: 0 },
+    bucket60Plus: { count: 0, amount: 0 },
+    overdueCount: 0,
+    overdueAmount: 0,
+  };
+  for (const { quote, summary } of rows) {
+    if (quote.status === 'Rejected' || summary.balanceDue <= 0) continue;
+    const days = quoteOverdueDays(quote, summary.balanceDue, today);
+    const bucket = getAgingBucket(days);
+    if (bucket === 'current') {
+      out.current.count += 1;
+      out.current.amount = round2(out.current.amount + summary.balanceDue);
+    } else if (bucket === '0-30') {
+      out.bucket0_30.count += 1;
+      out.bucket0_30.amount = round2(out.bucket0_30.amount + summary.balanceDue);
+      out.overdueCount += 1;
+      out.overdueAmount = round2(out.overdueAmount + summary.balanceDue);
+    } else if (bucket === '31-60') {
+      out.bucket31_60.count += 1;
+      out.bucket31_60.amount = round2(out.bucket31_60.amount + summary.balanceDue);
+      out.overdueCount += 1;
+      out.overdueAmount = round2(out.overdueAmount + summary.balanceDue);
+    } else {
+      out.bucket60Plus.count += 1;
+      out.bucket60Plus.amount = round2(out.bucket60Plus.amount + summary.balanceDue);
+      out.overdueCount += 1;
+      out.overdueAmount = round2(out.overdueAmount + summary.balanceDue);
+    }
+  }
+  return out;
+}
+
+/** Finds existing payment records with the same UTR/reference (case- and space-insensitive). */
+export function findDuplicatePaymentReferences(
+  payments: PaymentRecord[],
+  reference: string,
+  excludeId?: string,
+): PaymentRecord[] {
+  const norm = reference.trim().replace(/\s+/g, '').toUpperCase();
+  if (!norm) return [];
+  return payments.filter(
+    (p) =>
+      p.id !== excludeId &&
+      p.reference.trim().replace(/\s+/g, '').toUpperCase() === norm,
+  );
+}
+
+/** Builds a ready-to-copy WhatsApp payment reminder message. */
+export function buildWhatsAppPaymentReminder(
+  quote: Quote,
+  summary: QuotePaymentSummary,
+  dueDate: string,
+  overdueDays: number,
+  companyName?: string,
+): string {
+  const name = quote.party.name || 'Sir/Madam';
+  const sender = companyName ? `\n\nRegards,\n${companyName}` : '';
+  const dueLine =
+    overdueDays > 0
+      ? `Due Date: ${showDate(dueDate)} (*${overdueDays} day${overdueDays === 1 ? '' : 's'} overdue*)`
+      : `Due Date: ${showDate(dueDate)}`;
+  return (
+    `Hello ${name},\n` +
+    `This is a gentle reminder for payment against Quotation *${quote.number || 'Draft'}*.\n` +
+    `Total Order Value: ${inr(summary.orderTotal)}\n` +
+    `Paid So Far: ${inr(summary.totalPaid)}\n` +
+    `*Balance Due: ${inr(summary.balanceDue)}*\n` +
+    `${dueLine}\n` +
+    `Kindly share the payment UTR once transferred.${sender}`
+  );
+}
+
+/* ---------- Dispatch: status flow, progress, stock warnings, E-Way expiry ---------- */
+
+export const DISPATCH_STATUS_FLOW: readonly DispatchStatus[] = ['Ready', 'Dispatched', 'Delivered'];
+
+export function nextDispatchStatus(current: DispatchStatus): DispatchStatus | null {
+  if (current === 'Pending Packing') return 'Ready';
+  if (current === 'Ready') return 'Dispatched';
+  if (current === 'Dispatched' || current === 'In Transit') return 'Delivered';
+  return null;
+}
+
+export interface QuoteDispatchProgressRow {
+  cat: string;
+  desc: string;
+  orderedQty: number;
+  dispatchedQty: number;
+  remainingQty: number;
+}
+
+export function quoteDispatchProgress(
+  quote: Quote,
+  dispatches: DispatchRecord[],
+): QuoteDispatchProgressRow[] {
+  const sent = dispatchedQtyByCat(quote.id, dispatches);
+  const grouped = new Map<string, { cat: string; desc: string; orderedQty: number }>();
+  for (const it of quote.items) {
+    if (it.kind === 'section') continue;
+    const k = catKey(it.cat);
+    if (!k) continue;
+    const prev = grouped.get(k);
+    if (prev) {
+      prev.orderedQty = round2(prev.orderedQty + Math.max(0, it.qty));
+    } else {
+      grouped.set(k, { cat: it.cat, desc: it.desc, orderedQty: Math.max(0, it.qty) });
+    }
+  }
+  return Array.from(grouped.entries()).map(([k, v]) => {
+    const dispatchedQty = round2(sent[k] ?? 0);
+    return {
+      cat: v.cat,
+      desc: v.desc,
+      orderedQty: v.orderedQty,
+      dispatchedQty,
+      remainingQty: round2(Math.max(0, v.orderedQty - dispatchedQty)),
+    };
+  });
+}
+
+export interface DispatchStockShortage {
+  cat: string;
+  desc: string;
+  requested: number;
+  available: number;
+  shortage: number;
+}
+
+/** Warns when requested dispatch quantities exceed usable stock (accounting for this quote's own reservation). */
+export function checkDispatchStockShortages(
+  lines: DispatchLine[],
+  inventory: InventoryItem[],
+  opts: { quote?: Quote; alreadyDeducted?: boolean } = {},
+): DispatchStockShortage[] {
+  if (opts.alreadyDeducted) return [];
+  const requestedByKey = new Map<string, { cat: string; desc: string; qty: number; inv?: InventoryItem }>();
+  for (const line of lines) {
+    if (line.qty <= 0) continue;
+    const inv =
+      (line.inventoryItemId ? inventory.find((i) => i.id === line.inventoryItemId) : undefined) ??
+      inventory.find((i) => catKey(i.cat) === catKey(line.cat));
+    if (!inv) continue;
+    const k = inv.id;
+    const prev = requestedByKey.get(k);
+    if (prev) prev.qty = round2(prev.qty + line.qty);
+    else requestedByKey.set(k, { cat: inv.cat, desc: line.desc || inv.name, qty: line.qty, inv });
+  }
+  const shortages: DispatchStockShortage[] = [];
+  for (const entry of requestedByKey.values()) {
+    const inv = entry.inv!;
+    const reservedByThisQuote = opts.quote?.reservedByCat?.[catKey(inv.cat)] ?? 0;
+    const reservedByOthers = Math.max(0, inv.reservedQty - reservedByThisQuote);
+    const usable = Math.max(0, round2(inv.stockQty - reservedByOthers));
+    if (entry.qty > usable) {
+      shortages.push({
+        cat: entry.cat,
+        desc: entry.desc,
+        requested: entry.qty,
+        available: usable,
+        shortage: round2(entry.qty - usable),
+      });
+    }
+  }
+  return shortages;
+}
+
+export interface EwayBillStatus {
+  hasNumber: boolean;
+  validFormat: boolean;
+  error?: string;
+  expiresDate: string;
+  remainingMs: number;
+  isExpired: boolean;
+  label: string;
+}
+
+function formatDurationCompact(absMs: number): string {
+  const totalMins = Math.max(1, Math.floor(absMs / 60_000));
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
+}
+
+/** Validates 12-digit E-Way bill number and computes expiry countdown from E-Way bill date. */
+export function getEwayBillStatus(
+  ewayBillNo: string,
+  ewayBillDate: string,
+  nowMs = Date.now(),
+  validityDays = 1,
+): EwayBillStatus {
+  const trimmed = ewayBillNo.trim();
+  if (!trimmed) {
+    return {
+      hasNumber: false,
+      validFormat: true,
+      expiresDate: '',
+      remainingMs: 0,
+      isExpired: false,
+      label: '',
+    };
+  }
+  const check = validateEwayBillNo(trimmed);
+  if (!ewayBillDate.trim()) {
+    return {
+      hasNumber: true,
+      validFormat: check.ok,
+      error: check.error,
+      expiresDate: '',
+      remainingMs: 0,
+      isExpired: false,
+      label: check.ok ? 'Set E-Way date' : check.error || 'Invalid E-Way bill',
+    };
+  }
+  const expiresDate = addDaysISO(ewayBillDate, validityDays);
+  const [y, mo, d] = expiresDate.split('-').map(Number);
+  const expiryMs = Date.UTC(y, mo - 1, d, 23, 59, 59);
+  const remainingMs = expiryMs - nowMs;
+  const isExpired = remainingMs < 0;
+  const label = isExpired
+    ? `Expired ${formatDurationCompact(-remainingMs)} ago`
+    : `Expires in ${formatDurationCompact(remainingMs)}`;
+  return {
+    hasNumber: true,
+    validFormat: check.ok,
+    error: check.error,
+    expiresDate,
+    remainingMs,
+    isExpired,
+    label,
+  };
+}
+
+/* ---------- Inventory: reorder suggestion & stock value by brand ---------- */
+
+export interface ReorderSuggestion {
+  recentDispatched: number;
+  avgDailyUsage: number;
+  suggestedQty: number;
+}
+
+/** Suggests reorder quantity based on recent dispatch velocity vs available stock. */
+export function suggestReorderQty(
+  item: Pick<InventoryItem, 'id' | 'cat' | 'stockQty' | 'reservedQty' | 'reorderLevel'>,
+  dispatches: DispatchRecord[],
+  today: string,
+  lookbackDays = 30,
+  targetDays = 30,
+): ReorderSuggestion {
+  const cutoff = addDaysISO(today, -lookbackDays);
+  const itemKey = catKey(item.cat);
+  let recentDispatched = 0;
+
+  for (const d of dispatches) {
+    if (!d.dispatchDate || d.dispatchDate < cutoff || d.dispatchDate > today) continue;
+    for (const line of d.items) {
+      if (line.qty <= 0) continue;
+      if (line.inventoryItemId === item.id || (itemKey && catKey(line.cat) === itemKey)) {
+        recentDispatched = round2(recentDispatched + line.qty);
+      }
+    }
+  }
+
+  const avgDailyUsage = lookbackDays > 0 ? round2(recentDispatched / lookbackDays) : 0;
+  const demandCover = Math.ceil((recentDispatched / Math.max(1, lookbackDays)) * targetDays);
+  const targetStock = Math.max(item.reorderLevel, demandCover);
+  const avail = availableStock(item);
+  const suggestedQty = Math.max(0, Math.ceil(targetStock - avail));
+
+  return { recentDispatched, avgDailyUsage, suggestedQty };
+}
+
+export interface BrandStockValueRow {
+  brand: string;
+  skuCount: number;
+  totalUnits: number;
+  totalValue: number;
+  sharePct: number;
+}
+
+/** Aggregates physical stock value grouped by brand. */
+export function stockValueByBrand(inventory: InventoryItem[]): BrandStockValueRow[] {
+  const map = new Map<string, { brand: string; skuCount: number; totalUnits: number; totalValue: number }>();
+  let grandTotal = 0;
+  for (const item of inventory) {
+    const label = item.brand.trim() || 'General';
+    const key = label.toLowerCase();
+    const val = round2(item.stockQty * item.unitPrice);
+    grandTotal = round2(grandTotal + val);
+    const prev = map.get(key);
+    if (prev) {
+      prev.skuCount += 1;
+      prev.totalUnits = round2(prev.totalUnits + item.stockQty);
+      prev.totalValue = round2(prev.totalValue + val);
+    } else {
+      map.set(key, { brand: label, skuCount: 1, totalUnits: item.stockQty, totalValue: val });
+    }
+  }
+  return Array.from(map.values())
+    .map((r) => ({
+      ...r,
+      sharePct: grandTotal > 0 ? Math.round((r.totalValue / grandTotal) * 100) : 0,
+    }))
+    .sort((a, b) => b.totalValue - a.totalValue || a.brand.localeCompare(b.brand));
+}
+
+/* ---------- Complaints: SLA deadline, warranty check, repeat flag, customer update ---------- */
+
+export const COMPLAINT_SLA_HOURS: Record<ComplaintPriority, number> = {
+  Critical: 4,
+  High: 24,
+  Medium: 48,
+  Low: 96,
+};
+
+export interface ComplaintSlaStatus {
+  targetHours: number;
+  deadlineISO: string;
+  deadlineMs: number;
+  remainingMs: number;
+  isClosed: boolean;
+  isOverdue: boolean;
+  label: string;
+}
+
+export function getComplaintSlaStatus(
+  complaint: Pick<Complaint, 'priority' | 'status' | 'createdAt' | 'resolvedAt'>,
+  nowMs = Date.now(),
+): ComplaintSlaStatus {
+  const targetHours = COMPLAINT_SLA_HOURS[complaint.priority] ?? 48;
+  const createdMs = Date.parse(complaint.createdAt);
+  const baseMs = Number.isFinite(createdMs) ? createdMs : nowMs;
+  const deadlineMs = baseMs + targetHours * 3_600_000;
+  const deadlineISO = new Date(deadlineMs).toISOString();
+  const isClosed = complaint.status === 'Resolved' || complaint.status === 'Closed';
+  if (isClosed) {
+    const resolvedMs = complaint.resolvedAt ? Date.parse(complaint.resolvedAt) : NaN;
+    const late = Number.isFinite(resolvedMs) && resolvedMs > deadlineMs;
+    return {
+      targetHours,
+      deadlineISO,
+      deadlineMs,
+      remainingMs: 0,
+      isClosed: true,
+      isOverdue: false,
+      label: late ? 'Resolved after SLA' : 'Resolved within SLA',
+    };
+  }
+  const remainingMs = deadlineMs - nowMs;
+  const isOverdue = remainingMs < 0;
+  return {
+    targetHours,
+    deadlineISO,
+    deadlineMs,
+    remainingMs,
+    isClosed: false,
+    isOverdue,
+    label: isOverdue
+      ? `Overdue by ${formatDurationCompact(-remainingMs)}`
+      : `${formatDurationCompact(remainingMs)} left`,
+  };
+}
+
+export interface WarrantyCheckResult {
+  status: 'in_warranty' | 'expired' | 'unknown';
+  sourceLabel: string;
+  startDate: string;
+  expiryDate: string;
+  daysRemaining: number;
+}
+
+export function checkComplaintWarranty(
+  complaint: Pick<Complaint, 'quoteId' | 'dispatchId'>,
+  quotes: Quote[],
+  dispatches: DispatchRecord[],
+  today: string,
+  warrantyMonths = 12,
+): WarrantyCheckResult {
+  const disp = complaint.dispatchId ? dispatches.find((d) => d.id === complaint.dispatchId) : undefined;
+  const quote =
+    (complaint.quoteId ? quotes.find((q) => q.id === complaint.quoteId) : undefined) ??
+    (disp?.quoteId ? quotes.find((q) => q.id === disp.quoteId) : undefined);
+
+  let startDate = '';
+  let sourceLabel = '';
+  if (disp?.dispatchDate) {
+    startDate = disp.dispatchDate;
+    sourceLabel = `Dispatch ${disp.challanNo}`;
+  } else if (quote?.date) {
+    startDate = quote.date;
+    sourceLabel = `Quote ${quote.number || 'Draft'}`;
+  }
+  if (!startDate) {
+    return {
+      status: 'unknown',
+      sourceLabel: 'No linked quote/dispatch',
+      startDate: '',
+      expiryDate: '',
+      daysRemaining: 0,
+    };
+  }
+  const expiryDate = addMonthsISO(startDate, warrantyMonths);
+  const daysRemaining = diffDaysISO(today, expiryDate);
+  return {
+    status: daysRemaining >= 0 ? 'in_warranty' : 'expired',
+    sourceLabel,
+    startDate,
+    expiryDate,
+    daysRemaining,
+  };
+}
+
+/** Counts other complaints from the same customer (by mobile or customer name). */
+export function getRepeatComplaintCount(
+  complaint: Pick<Complaint, 'id' | 'mobile' | 'customerName'>,
+  allComplaints: Array<Pick<Complaint, 'id' | 'mobile' | 'customerName'>>,
+): number {
+  const mob = complaint.mobile.replace(/\D/g, '').slice(-10);
+  const name = complaint.customerName.trim().toLowerCase();
+  let count = 0;
+  for (const other of allComplaints) {
+    if (other.id === complaint.id) continue;
+    const otherMob = other.mobile.replace(/\D/g, '').slice(-10);
+    const otherName = other.customerName.trim().toLowerCase();
+    if ((mob && otherMob && mob === otherMob) || (!mob && name && otherName && name === otherName)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** Builds a ready-to-copy customer status update message for a complaint ticket. */
+export function buildComplaintCustomerUpdate(
+  complaint: Complaint,
+  slaLabel: string,
+  technicianName?: string,
+  companyName?: string,
+): string {
+  const tech = technicianName && technicianName !== 'Unassigned' ? technicianName : 'To be assigned';
+  const note = complaint.resolutionNotes.trim()
+    ? `\nUpdate: ${complaint.resolutionNotes.trim()}`
+    : '';
+  const sender = companyName ? `\n\nRegards,\n${companyName}` : '';
+  return (
+    `Hello ${complaint.customerName},\n` +
+    `Service ticket *${complaint.ticketNo}* update:\n` +
+    `Issue: ${complaint.category} (${complaint.priority} priority)\n` +
+    `Status: *${complaint.status}*\n` +
+    `Technician: ${tech}\n` +
+    `SLA: ${slaLabel}${note}${sender}`
+  );
 }
 
 export interface ReportsSummary {

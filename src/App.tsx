@@ -1,8 +1,13 @@
-import { Component, Suspense, lazy, useMemo, useState, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from './AppContext';
 import { todayISO } from './lib/format';
-import { collectNotifications, searchWorkspace } from './lib/operations';
+import {
+  collectNotifications,
+  filterUnreadNotifications,
+  searchWorkspace,
+  type WorkspaceNotification,
+} from './lib/operations';
 
 const Complaints = lazy(() => import('./pages/Complaints'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -47,7 +52,25 @@ class PageErrorBoundary extends Component<{ resetKey: string; children: ReactNod
 }
 
 export default function App() {
-  const { ready, index, profile, leads, quotes, payments, inventory, dispatches, complaints, employees } = useApp();
+  const {
+    ready,
+    index,
+    profile,
+    leads,
+    quotes,
+    payments,
+    inventory,
+    dispatches,
+    complaints,
+    employees,
+    attendance,
+    leaveRequests,
+    holidays,
+    activeUserId,
+    dismissedNotifications,
+    dismissNotification,
+    dismissAllNotifications,
+  } = useApp();
   const nav = useNavigate();
   const location = useLocation();
 
@@ -55,6 +78,25 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [globalQuery, setGlobalQuery] = useState('');
   const [showNotifs, setShowNotifs] = useState(false);
+  const [notifFilter, setNotifFilter] = useState<'all' | WorkspaceNotification['category']>('all');
+  const [clockTick, setClockTick] = useState(() => new Date().toISOString());
+  const notifWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick(new Date().toISOString()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!showNotifs) return;
+    const onDown = (e: MouseEvent) => {
+      if (notifWrapRef.current && !notifWrapRef.current.contains(e.target as Node)) {
+        setShowNotifs(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [showNotifs]);
 
   const today = todayISO();
 
@@ -64,17 +106,38 @@ export default function App() {
   );
 
   const notifications = useMemo(
-    () => collectNotifications({ leads, quotes, payments, inventory, complaints }, today),
-    [leads, quotes, payments, inventory, complaints, today],
+    () =>
+      collectNotifications(
+        { leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays },
+        today,
+        clockTick,
+      ),
+    [leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays, today, clockTick],
   );
 
-  const activeAdmin = useMemo(
-    () => employees.find((e) => e.active && e.role === 'Admin') ?? employees.find((e) => e.active),
-    [employees],
+  const unreadNotifications = useMemo(
+    () => filterUnreadNotifications(notifications, dismissedNotifications),
+    [notifications, dismissedNotifications],
   );
 
-  const userName = activeAdmin?.name || profile.name || 'Workspace Admin';
-  const userRole = activeAdmin?.role || 'Admin';
+  const visibleNotifications = useMemo(
+    () =>
+      notifFilter === 'all'
+        ? unreadNotifications
+        : unreadNotifications.filter((n) => n.category === notifFilter),
+    [unreadNotifications, notifFilter],
+  );
+
+  const activeUser = useMemo(
+    () =>
+      (activeUserId ? employees.find((e) => e.id === activeUserId) : undefined) ??
+      employees.find((e) => e.active && e.role === 'Admin') ??
+      employees.find((e) => e.active),
+    [employees, activeUserId],
+  );
+
+  const userName = activeUser?.name || profile.name || 'Workspace Admin';
+  const userRole = activeUser?.role || 'Admin';
   const initials = userName
     .split(/\s+/)
     .slice(0, 2)
@@ -222,37 +285,82 @@ export default function App() {
             <span className="pill">{ready ? `${index.size.toLocaleString('en-IN')} items` : 'Loading…'}</span>
             <span className="plan-pill">{profile.planName || 'Pro plan'}</span>
 
-            <div className="notif-wrap">
+            <div className="notif-wrap" ref={notifWrapRef}>
               <button
                 type="button"
                 className="notif-btn"
                 onClick={() => setShowNotifs((s) => !s)}
-                aria-label="Notifications"
+                aria-label={`Notifications (${unreadNotifications.length} unread)`}
               >
                 🔔
-                {notifications.length > 0 && <span className="notif-dot">{notifications.length}</span>}
+                {unreadNotifications.length > 0 && <span className="notif-dot">{unreadNotifications.length}</span>}
               </button>
               {showNotifs && (
-                <div className="notif-pop">
-                  <div className="small strong" style={{ padding: '4px 10px 8px', borderBottom: '1px solid var(--line)' }}>
-                    Action Alerts ({notifications.length})
-                  </div>
-                  {notifications.length === 0 ? (
-                    <div className="small muted" style={{ padding: 12 }}>You&apos;re all caught up.</div>
-                  ) : (
-                    notifications.map((n) => (
+                <div className="notif-pop" role="region" aria-label="Notification centre">
+                  <div className="notif-head">
+                    <span className="small strong">Notifications ({unreadNotifications.length} unread)</span>
+                    {unreadNotifications.length > 0 && (
                       <button
-                        key={n.id}
                         type="button"
-                        className="notif-item"
-                        onClick={() => {
-                          setShowNotifs(false);
-                          nav(n.to);
-                        }}
+                        className="notif-clear-btn"
+                        onClick={() => void dismissAllNotifications(notifications)}
                       >
-                        <div className="strong small">{n.title}</div>
-                        <div className="desc">{n.detail}</div>
+                        Dismiss all
                       </button>
+                    )}
+                  </div>
+                  <div className="notif-tabs">
+                    {(
+                      [
+                        ['all', 'All'],
+                        ['payment', 'Payments'],
+                        ['inventory', 'Stock'],
+                        ['followup', 'Follow-ups'],
+                        ['complaint', 'SLA'],
+                        ['attendance', 'HRMS'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`notif-tab${notifFilter === key ? ' active' : ''}`}
+                        onClick={() => setNotifFilter(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {visibleNotifications.length === 0 ? (
+                    <div className="small muted" style={{ padding: 12 }}>
+                      {unreadNotifications.length === 0 ? "You're all caught up." : 'No unread alerts in this category.'}
+                    </div>
+                  ) : (
+                    visibleNotifications.map((n) => (
+                      <div key={n.id} className="notif-row">
+                        <button
+                          type="button"
+                          className="notif-item"
+                          onClick={() => {
+                            setShowNotifs(false);
+                            nav(n.to);
+                          }}
+                        >
+                          <div className="notif-title-line">
+                            <span className={`dash-dot ${n.severity === 'danger' ? 'red' : n.severity === 'warn' ? 'amber' : 'blue'}`} />
+                            <span className="strong small">{n.title}</span>
+                          </div>
+                          <div className="desc">{n.detail}</div>
+                        </button>
+                        <button
+                          type="button"
+                          className="notif-dismiss"
+                          title="Dismiss until this item changes"
+                          aria-label={`Dismiss ${n.title}`}
+                          onClick={() => void dismissNotification(n, notifications)}
+                        >
+                          ✕
+                        </button>
+                      </div>
                     ))
                   )}
                 </div>

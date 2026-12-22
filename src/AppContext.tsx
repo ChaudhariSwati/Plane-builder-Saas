@@ -5,9 +5,11 @@ import type {
   DispatchLine,
   DispatchRecord,
   Employee,
+  Holiday,
   InventoryItem,
   InventoryMovement,
   Lead,
+  LeaveRequest,
   MovementType,
   PaymentRecord,
   PriceListMeta,
@@ -18,7 +20,7 @@ import type {
 import * as db from './services/storage';
 import { PriceIndex } from './lib/pricing';
 import { catKey, uid } from './lib/format';
-import { applyInventoryDelta, reconcileQuoteStockReservation } from './lib/operations';
+import { applyInventoryDelta, pruneDismissedNotifications, reconcileQuoteStockReservation, type WorkspaceNotification } from './lib/operations';
 
 interface Manifest {
   lists: { id: string; brand: string; name: string; effectiveDate: string; file: string; defaultDiscount: number; version?: number }[];
@@ -38,6 +40,12 @@ interface AppState {
   complaints: Complaint[];
   employees: Employee[];
   attendance: AttendanceRecord[];
+  leaveRequests: LeaveRequest[];
+  holidays: Holiday[];
+  activeUserId: string;
+  dismissedNotifications: Record<string, string>;
+  dismissNotification: (n: Pick<WorkspaceNotification, 'id' | 'fingerprint'>, activeNotifications?: WorkspaceNotification[]) => Promise<void>;
+  dismissAllNotifications: (items: WorkspaceNotification[]) => Promise<void>;
   saveProfile: (p: CompanyProfile) => Promise<void>;
   addList: (meta: PriceListMeta, rows: PriceRow[]) => Promise<void>;
   updateList: (id: string, patch: Partial<PriceListMeta>) => Promise<void>;
@@ -63,6 +71,11 @@ interface AppState {
   removeEmployee: (id: string) => Promise<void>;
   upsertAttendance: (a: AttendanceRecord) => Promise<void>;
   removeAttendance: (id: string) => Promise<void>;
+  upsertLeaveRequest: (r: LeaveRequest) => Promise<void>;
+  removeLeaveRequest: (id: string) => Promise<void>;
+  upsertHoliday: (h: Holiday) => Promise<void>;
+  removeHoliday: (id: string) => Promise<void>;
+  setActiveUserId: (id: string) => Promise<void>;
   reloadWorkspace: () => Promise<void>;
   toast: (msg: string) => void;
 }
@@ -93,6 +106,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [activeUserId, setActiveUserIdState] = useState('');
+  const [dismissedNotifications, setDismissedNotifications] = useState<Record<string, string>>({});
   const [toastMsg, setToastMsg] = useState('');
 
   const toast = useCallback((msg: string) => {
@@ -101,7 +118,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [p, metas, qs, ls, pays, inv, movs, disps, comps, emps, atts] = await Promise.all([
+    const [p, metas, qs, ls, pays, inv, movs, disps, comps, emps, atts, leaves, hols, actId, dismissed] = await Promise.all([
       db.loadProfile(),
       db.loadListMetas(),
       db.loadQuotes(),
@@ -113,6 +130,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       db.loadComplaints(),
       db.loadEmployees(),
       db.loadAttendance(),
+      db.loadLeaveRequests(),
+      db.loadHolidays(),
+      db.loadActiveUserId(),
+      db.loadDismissedNotifications(),
     ]);
 
     let current = metas;
@@ -153,6 +174,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setComplaints(comps);
     setEmployees(emps);
     setAttendance(atts);
+    setLeaveRequests(leaves);
+    setHolidays(hols);
+    setActiveUserIdState(actId);
+    setDismissedNotifications(dismissed);
     setReady(true);
   }, []);
 
@@ -256,6 +281,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     complaints,
     employees,
     attendance,
+    leaveRequests,
+    holidays,
+    activeUserId,
+    dismissedNotifications,
+    dismissNotification: async (n, activeNotifications) => {
+      const base = activeNotifications
+        ? pruneDismissedNotifications(activeNotifications, dismissedNotifications)
+        : dismissedNotifications;
+      const next = { ...base, [n.id]: n.fingerprint };
+      setDismissedNotifications(next);
+      await db.saveDismissedNotifications(next);
+    },
+    dismissAllNotifications: async (items) => {
+      const next: Record<string, string> = {};
+      for (const n of items) next[n.id] = n.fingerprint;
+      setDismissedNotifications(next);
+      await db.saveDismissedNotifications(next);
+    },
     toast,
     saveProfile: async (p) => {
       setProfile(p);
@@ -432,6 +475,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     removeAttendance: async (id: string) => {
       await db.deleteAttendance(id);
       setAttendance((prev) => prev.filter((x) => x.id !== id));
+    },
+    upsertLeaveRequest: async (r: LeaveRequest) => {
+      const next = sortByCreatedDesc([r, ...leaveRequests.filter((x) => x.id !== r.id)]);
+      setLeaveRequests(next);
+      await db.saveLeaveRequests(next);
+    },
+    removeLeaveRequest: async (id: string) => {
+      const next = leaveRequests.filter((x) => x.id !== id);
+      setLeaveRequests(next);
+      await db.saveLeaveRequests(next);
+    },
+    upsertHoliday: async (h: Holiday) => {
+      const next = [h, ...holidays.filter((x) => x.id !== h.id)].sort((a, b) => a.date.localeCompare(b.date));
+      setHolidays(next);
+      await db.saveHolidays(next);
+    },
+    removeHoliday: async (id: string) => {
+      const next = holidays.filter((x) => x.id !== id);
+      setHolidays(next);
+      await db.saveHolidays(next);
+    },
+    setActiveUserId: async (id: string) => {
+      setActiveUserIdState(id);
+      await db.saveActiveUserId(id);
     },
     reloadWorkspace: loadAll,
   };

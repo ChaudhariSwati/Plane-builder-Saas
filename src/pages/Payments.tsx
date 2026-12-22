@@ -3,17 +3,27 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import { FieldError } from '../components/FieldError';
 import { inr, showDate, todayISO, uid } from '../lib/format';
-import { getLatestRevisionQuotes, quotePaymentSummary } from '../lib/operations';
+import {
+  buildPaymentAgingBuckets,
+  buildWhatsAppPaymentReminder,
+  findDuplicatePaymentReferences,
+  getAgingBucket,
+  getLatestRevisionQuotes,
+  getQuotePaymentDueDate,
+  quoteOverdueDays,
+  quotePaymentSummary,
+  type AgingBucketKey,
+} from '../lib/operations';
 import {
   focusFirstError,
   validateDate,
   validatePaymentAmount,
   validateText,
 } from '../lib/validation';
-import type { PaymentMilestone, PaymentMode, PaymentRecord } from '../types';
+import type { PaymentMilestone, PaymentMode, PaymentRecord, Quote } from '../types';
 
 export default function Payments() {
-  const { quotes, payments, employees, upsertPayment, removePayment, toast } = useApp();
+  const { profile, quotes, payments, employees, upsertQuote, upsertPayment, removePayment, toast } = useApp();
   const [params] = useSearchParams();
 
   const [quoteId, setQuoteId] = useState(() => params.get('quoteId') ?? '');
@@ -28,20 +38,46 @@ export default function Payments() {
   const [reference, setReference] = useState('');
   const [receivedBy, setReceivedBy] = useState('');
   const [notes, setNotes] = useState('');
+  const [bucketFilter, setBucketFilter] = useState<'all' | AgingBucketKey>('all');
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const today = todayISO();
 
   const latestQuotes = useMemo(() => getLatestRevisionQuotes(quotes), [quotes]);
 
   const ledger = useMemo(
-    () => latestQuotes.map((q) => ({ quote: q, summary: quotePaymentSummary(q, payments, quotes) })),
-    [latestQuotes, quotes, payments],
+    () =>
+      latestQuotes.map((q) => {
+        const summary = quotePaymentSummary(q, payments, quotes);
+        const dueDate = getQuotePaymentDueDate(q);
+        const overdueDays = quoteOverdueDays(q, summary.balanceDue, today);
+        const bucket = getAgingBucket(overdueDays);
+        return { quote: q, summary, dueDate, overdueDays, bucket };
+      }),
+    [latestQuotes, quotes, payments, today],
+  );
+
+  const aging = useMemo(() => buildPaymentAgingBuckets(ledger, today), [ledger, today]);
+
+  const filteredLedger = useMemo(
+    () =>
+      bucketFilter === 'all'
+        ? ledger
+        : ledger.filter(
+            (r) => r.quote.status !== 'Rejected' && r.summary.balanceDue > 0 && r.bucket === bucketFilter,
+          ),
+    [ledger, bucketFilter],
   );
 
   const selectedRow = useMemo(
     () => ledger.find((r) => r.quote.id === quoteId),
     [ledger, quoteId],
+  );
+
+  const duplicateUtrs = useMemo(
+    () => findDuplicatePaymentReferences(payments, reference),
+    [payments, reference],
   );
 
   const errors = useMemo(() => {
@@ -77,6 +113,49 @@ export default function Payments() {
     return { orderValue, collected, due, paidCount };
   }, [ledger]);
 
+  async function updateDueDate(quote: Quote, newDueDate: string) {
+    if (!newDueDate) return;
+    const res = validateDate(newDueDate, 'Payment due date', {
+      required: true,
+      minDate: quote.date,
+      minLabel: showDate(quote.date),
+    });
+    if (!res.ok) return toast(res.error!);
+    await upsertQuote({ ...quote, paymentDueDate: res.value, updatedAt: new Date().toISOString() });
+    toast(`Due date for ${quote.number || 'quote'} updated to ${showDate(res.value)}`);
+  }
+
+  async function copyReminder(row: (typeof ledger)[number]) {
+    const text = buildWhatsAppPaymentReminder(
+      row.quote,
+      row.summary,
+      row.dueDate,
+      row.overdueDays,
+      profile.name,
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('WhatsApp reminder copied');
+    } catch {
+      toast('Copy blocked by browser');
+    }
+  }
+
+  async function downloadReceipt(p: PaymentRecord) {
+    const linked = quotes.find((q) => q.id === p.quoteId);
+    const summary = linked ? quotePaymentSummary(linked, payments, quotes) : undefined;
+    const receivedByName = employees.find((e) => e.id === p.receivedByEmployeeId)?.name;
+    const { downloadPaymentReceiptPdf } = await import('../lib/pdf');
+    downloadPaymentReceiptPdf(p, profile, {
+      quoteNumber: linked?.number,
+      orderTotal: summary?.orderTotal,
+      totalPaid: summary?.totalPaid,
+      balanceDue: summary?.balanceDue,
+      receivedByName,
+    });
+    toast('Receipt PDF downloaded');
+  }
+
   async function recordPayment(e: React.FormEvent) {
     e.preventDefault();
     setSubmitted(true);
@@ -86,7 +165,12 @@ export default function Payments() {
       return toast(first ?? 'Fix invalid fields before saving');
     }
     const quote = selectedRow.quote;
-    const amt = validatePaymentAmount(amount, selectedRow.summary.balanceDue).value;
+    const amtCheck = validatePaymentAmount(amount, selectedRow.summary.balanceDue);
+    if (!amtCheck.ok) {
+      requestAnimationFrame(() => focusFirstError(formRef.current));
+      return toast(amtCheck.error!);
+    }
+    const amt = amtCheck.value;
 
     const record: PaymentRecord = {
       id: uid(),
@@ -126,6 +210,43 @@ export default function Payments() {
         <div className="kpi-card"><small>Balance Receivable</small><strong style={{ color: 'var(--brand)' }}>{inr(totals.due)}</strong></div>
         <div className="kpi-card"><small>Fully Paid Quotes</small><strong>{totals.paidCount} / {latestQuotes.length}</strong></div>
       </div>
+
+      <section className="card">
+        <h2>
+          Receivable Aging Buckets
+          {bucketFilter !== 'all' && (
+            <button type="button" className="btn small ghost" onClick={() => setBucketFilter('all')}>
+              Clear filter
+            </button>
+          )}
+        </h2>
+        <div className="kpi-grid" style={{ marginBottom: 0 }}>
+          {(
+            [
+              ['current', 'Not Yet Due', aging.current, 'var(--green)'],
+              ['0-30', '0–30 Days Overdue', aging.bucket0_30, '#b45309'],
+              ['31-60', '31–60 Days Overdue', aging.bucket31_60, 'var(--red)'],
+              ['60+', '60+ Days Overdue', aging.bucket60Plus, 'var(--red)'],
+            ] as const
+          ).map(([key, label, stat, color]) => (
+            <button
+              key={key}
+              type="button"
+              className="kpi-card is-link"
+              style={{
+                textAlign: 'left',
+                borderColor: bucketFilter === key ? 'var(--brand)' : undefined,
+                background: bucketFilter === key ? 'var(--brand-soft)' : undefined,
+              }}
+              onClick={() => setBucketFilter((cur) => (cur === key ? 'all' : key))}
+            >
+              <small>{label}</small>
+              <strong style={{ color: stat.amount > 0 ? color : 'var(--ink)' }}>{inr(stat.amount)}</strong>
+              <div className="kpi-sub">{stat.count} quote{stat.count === 1 ? '' : 's'}</div>
+            </button>
+          ))}
+        </div>
+      </section>
 
       <section className="card">
         <h2>Record Payment</h2>
@@ -205,6 +326,11 @@ export default function Payments() {
                 placeholder="UTR / Cheque no."
               />
               <FieldError error={showErr('reference')} />
+              {duplicateUtrs.length > 0 && (
+                <div className="hint" style={{ color: '#b45309', marginTop: 4 }}>
+                  Warning: Duplicate UTR found on {duplicateUtrs.map((d) => `${d.customerName} (${inr(d.amount)} on ${showDate(d.date)})`).join(', ')}. Verify before saving.
+                </div>
+              )}
             </div>
             <div className="field">
               <label>Collected By</label>
@@ -234,9 +360,12 @@ export default function Payments() {
       </section>
 
       <section className="card">
-        <h2>Quotation Payment Ledger</h2>
-        {ledger.length === 0 ? (
-          <div className="empty">No quotations yet.</div>
+        <h2>
+          Quotation Payment Ledger
+          {bucketFilter !== 'all' && <span className="badge blue">{bucketFilter === 'current' ? 'Not Yet Due' : `${bucketFilter} days overdue`}</span>}
+        </h2>
+        {filteredLedger.length === 0 ? (
+          <div className="empty">{ledger.length === 0 ? 'No quotations yet.' : 'No quotes match this aging bucket.'}</div>
         ) : (
           <div className="table-wrap">
             <table className="items">
@@ -244,6 +373,7 @@ export default function Payments() {
                 <tr>
                   <th>Quote</th>
                   <th>Customer</th>
+                  <th>Due Date</th>
                   <th className="r">Order Total</th>
                   <th className="r">Paid</th>
                   <th className="r">Balance Due</th>
@@ -252,27 +382,53 @@ export default function Payments() {
                 </tr>
               </thead>
               <tbody>
-                {ledger.map(({ quote: q, summary }) => (
-                  <tr key={q.id}>
-                    <td><Link to={`/quotes/${q.id}`} className="cat">{q.number || 'Draft'}</Link></td>
-                    <td>{q.party.name || '—'}</td>
-                    <td className="r nowrap">{inr(summary.orderTotal)}</td>
-                    <td className="r nowrap green">{inr(summary.totalPaid)}</td>
-                    <td className="r nowrap strong">{inr(summary.balanceDue)}</td>
-                    <td>
-                      <span className={`badge ${summary.status === 'Paid' ? 'green' : summary.status === 'Partially Paid' ? 'amber' : 'red'}`}>
-                        {summary.status}
-                      </span>
-                    </td>
-                    <td className="row-actions">
-                      {summary.balanceDue > 0 && (
-                        <button className="btn small" onClick={() => { setQuoteId(q.id); setAmount(String(summary.balanceDue)); }}>
-                          Pay Due
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {filteredLedger.map((row) => {
+                  const { quote: q, summary, dueDate, overdueDays } = row;
+                  return (
+                    <tr key={q.id}>
+                      <td><Link to={`/quotes/${q.id}`} className="cat">{q.number || 'Draft'}</Link></td>
+                      <td>{q.party.name || '—'}</td>
+                      <td>
+                        <input
+                          type="date"
+                          aria-label={`Due date for ${q.number || 'quote'}`}
+                          style={{ minHeight: 34, padding: '4px 8px', width: 148, fontSize: 13 }}
+                          value={q.paymentDueDate ?? dueDate}
+                          min={q.date}
+                          onChange={(e) => void updateDueDate(q, e.target.value)}
+                        />
+                        {summary.balanceDue > 0 && overdueDays > 0 && (
+                          <div className="small" style={{ color: 'var(--red)', fontWeight: 600 }}>
+                            {overdueDays}d overdue
+                          </div>
+                        )}
+                        {summary.balanceDue > 0 && overdueDays === 0 && !q.paymentDueDate && (
+                          <div className="small muted">Default Net 30</div>
+                        )}
+                      </td>
+                      <td className="r nowrap">{inr(summary.orderTotal)}</td>
+                      <td className="r nowrap green">{inr(summary.totalPaid)}</td>
+                      <td className="r nowrap strong">{inr(summary.balanceDue)}</td>
+                      <td>
+                        <span className={`badge ${summary.status === 'Paid' ? 'green' : summary.status === 'Partially Paid' ? 'amber' : 'red'}`}>
+                          {summary.status}
+                        </span>
+                      </td>
+                      <td className="row-actions">
+                        {summary.balanceDue > 0 && (
+                          <>
+                            <button className="btn small" onClick={() => { setQuoteId(q.id); setAmount(String(summary.balanceDue)); }}>
+                              Pay Due
+                            </button>
+                            <button className="btn small" onClick={() => void copyReminder(row)}>
+                              Copy WhatsApp
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -310,6 +466,10 @@ export default function Payments() {
                       <td className="small">{p.reference || '—'}</td>
                       <td className="r nowrap strong green">{inr(p.amount)}</td>
                       <td className="row-actions">
+                        <button
+                          className="btn small"
+                          onClick={() => void downloadReceipt(p)}
+                        >Receipt PDF</button>
                         <button
                           className="btn small danger"
                           onClick={() => {

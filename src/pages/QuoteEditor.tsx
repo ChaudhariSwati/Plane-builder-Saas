@@ -500,6 +500,19 @@ export default function QuoteEditor() {
             />
             <FieldError error={showErr('validUntil')} />
           </div>
+          <div className={`field${showErr('paymentDueDate') ? ' has-error' : ''}`}>
+            <label>Payment due date</label>
+            <input
+              type="date"
+              disabled={readOnly}
+              value={q.paymentDueDate ?? ''}
+              min={q.date}
+              aria-invalid={Boolean(showErr('paymentDueDate'))}
+              onChange={(e) => set({ paymentDueDate: e.target.value || undefined })}
+              onBlur={() => touch('paymentDueDate')}
+            />
+            <FieldError error={showErr('paymentDueDate')} />
+          </div>
           <div className="field"><label>Quote status</label>
             <select disabled={readOnly} value={q.status ?? 'Draft'} onChange={(e) => set({ status: e.target.value as QuoteStatus })}>
               {QUOTE_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}

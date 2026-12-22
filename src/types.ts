@@ -60,6 +60,7 @@ export interface Quote {
   number: string;
   date: string; // YYYY-MM-DD
   validUntil?: string; // YYYY-MM-DD
+  paymentDueDate?: string; // YYYY-MM-DD (optional payment due date)
   party: Party;
   items: QuoteItem[];
   gstRate: number;
@@ -108,7 +109,52 @@ export type EmployeeRole = 'Admin' | 'Sales' | 'Site Engineer' | 'Dispatch' | 'A
 
 export type AttendanceStatus = 'Available' | 'On Site' | 'On Leave';
 
-export type AttendanceMark = 'Present' | 'Absent' | 'On Site' | 'On Leave';
+export type AttendanceMark = 'Present' | 'Absent' | 'Half Day' | 'On Site' | 'On Leave';
+
+export interface EmployeeShift {
+  startTime: string; // HH:MM (24h)
+  endTime: string; // HH:MM (24h)
+  weeklyOff: number; // 0 = Sunday .. 6 = Saturday
+  graceMinutes?: number; // grace period after shift start before marked late
+  lateLimitPerMonth?: number; // late marks per month threshold for alert
+}
+
+export type LeaveType = 'CL' | 'SL' | 'EL' | 'Unpaid';
+
+export interface LeaveQuota {
+  CL: number;
+  SL: number;
+  EL: number;
+}
+
+export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected';
+
+export interface LeaveRequest {
+  id: string;
+  employeeId: string;
+  type: LeaveType;
+  fromDate: string; // YYYY-MM-DD
+  toDate: string; // YYYY-MM-DD
+  days: number;
+  reason: string;
+  status: LeaveRequestStatus;
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+  createdAt: string;
+}
+
+export interface Holiday {
+  id: string;
+  date: string; // YYYY-MM-DD
+  name: string;
+}
+
+export interface AttendanceEditLog {
+  editedBy: string;
+  editedAt: string;
+  summary: string;
+}
 
 export interface Employee {
   id: string;
@@ -121,6 +167,8 @@ export interface Employee {
   active: boolean;
   joinedDate: string; // YYYY-MM-DD
   createdAt: string;
+  shift?: EmployeeShift;
+  leaveQuota?: Partial<LeaveQuota>;
 }
 
 export interface AttendanceRecord {
@@ -131,6 +179,11 @@ export interface AttendanceRecord {
   checkIn?: string; // HH:MM
   checkOut?: string; // HH:MM
   notes?: string;
+  linkedLeadId?: string;
+  linkedComplaintId?: string;
+  editedBy?: string;
+  editedAt?: string;
+  editHistory?: AttendanceEditLog[];
   createdAt: string;
   updatedAt: string;
 }

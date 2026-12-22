@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { CompanyProfile, Quote } from '../types';
+import type { ReportsDashboardData } from './analytics';
+import type { CompanyProfile, DispatchRecord, PaymentRecord, Quote } from '../types';
 import { amountInWords, money, showDate } from './format';
 import { lineTotals, quoteTaxBreakdown } from './pricing';
 
@@ -211,4 +212,333 @@ export function downloadQuotePdf(q: Quote, co: CompanyProfile) {
   const safe = (s: string) => s.replace(/[^\w\- ]+/g, '').trim();
   const name = `${safe(q.number) || 'Quotation'} ${safe(q.party.name) || 'Customer'}.pdf`;
   buildQuotePdf(q, co).save(name);
+}
+
+/** Builds a payment receipt PDF for a recorded payment transaction. */
+export function buildPaymentReceiptPdf(
+  payment: PaymentRecord,
+  co: CompanyProfile,
+  opts: {
+    quoteNumber?: string;
+    orderTotal?: number;
+    totalPaid?: number;
+    balanceDue?: number;
+    receivedByName?: string;
+  } = {},
+): jsPDF {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210;
+  const M = 14;
+  const companyName = co.name || 'Your Company';
+  const receiptNo = `RCP-${payment.id.slice(0, 6).toUpperCase()}`;
+
+  doc.setFillColor(...BLUE);
+  doc.rect(0, 0, W, 30, 'F');
+  doc.setTextColor(255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(companyName, M, 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  const coLines = [
+    co.address,
+    [co.phone && 'Ph: ' + co.phone, co.email].filter(Boolean).join('  |  '),
+    co.gstin && 'GSTIN: ' + co.gstin,
+  ].filter(Boolean) as string[];
+  if (coLines.length) doc.text(doc.splitTextToSize(coLines.join('\n'), 120), M, 17.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text('PAYMENT RECEIPT', W - M, 12, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text([`Receipt: ${receiptNo}`, `Date: ${showDate(payment.date)}`].join('\n'), W - M, 18, { align: 'right' });
+
+  doc.setTextColor(20);
+  const rows: [string, string][] = [
+    ['Received From', payment.customerName || '-'],
+    ['Quotation No.', opts.quoteNumber || '-'],
+    ['Payment Mode', payment.mode],
+    ['Milestone', payment.milestone],
+    ['UTR / Reference No.', payment.reference || '-'],
+    ['Payment Date', showDate(payment.date)],
+    ['Amount Received', rs(payment.amount)],
+  ];
+  if (opts.orderTotal !== undefined) rows.push(['Order Total', rs(opts.orderTotal)]);
+  if (opts.totalPaid !== undefined) rows.push(['Total Paid to Date', rs(opts.totalPaid)]);
+  if (opts.balanceDue !== undefined) rows.push(['Remaining Balance', rs(opts.balanceDue)]);
+  if (opts.receivedByName) rows.push(['Collected By', opts.receivedByName]);
+  if (payment.notes) rows.push(['Notes', payment.notes]);
+
+  autoTable(doc, {
+    startY: 42,
+    margin: { left: M, right: M },
+    head: [['Particulars', 'Details']],
+    body: rows,
+    styles: { fontSize: 10, cellPadding: 3.5, lineColor: [225, 230, 240], lineWidth: 0.1 },
+    headStyles: { fillColor: BLUE, textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [246, 248, 252] },
+    columnStyles: {
+      0: { cellWidth: 62, fontStyle: 'bold' },
+      1: { cellWidth: 'auto' },
+    },
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let y = ((doc as any).lastAutoTable?.finalY ?? 120) + 10;
+  doc.setFillColor(239, 244, 255);
+  doc.rect(M, y - 5, W - 2 * M, 14, 'F');
+  doc.setTextColor(...BLUE);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.text(`Amount Received: ${rs(payment.amount)}`, M + 4, y + 3);
+  doc.setTextColor(20);
+  y += 16;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('Amount in words:', M, y);
+  doc.setFont('helvetica', 'normal');
+  const wl = doc.splitTextToSize(amountInWords(payment.amount), W - 2 * M - 32);
+  doc.text(wl, M + 32, y);
+  y += wl.length * 4.5 + 18;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('For ' + companyName, W - M, Math.min(y, 265), { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.text('Authorised Signatory', W - M, Math.min(y + 12, 277), { align: 'right' });
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(140);
+  doc.text(`${receiptNo}  ·  Computer-generated receipt`, W / 2, 292, { align: 'center' });
+  return doc;
+}
+
+export function downloadPaymentReceiptPdf(
+  payment: PaymentRecord,
+  co: CompanyProfile,
+  opts: Parameters<typeof buildPaymentReceiptPdf>[2] = {},
+) {
+  const safe = (s: string) => s.replace(/[^\w\- ]+/g, '').trim();
+  const name = `Receipt ${safe(opts.quoteNumber || payment.id.slice(0, 6))} ${safe(payment.customerName) || 'Customer'}.pdf`;
+  buildPaymentReceiptPdf(payment, co, opts).save(name);
+}
+
+/** Builds a delivery challan PDF for a dispatch record. */
+export function buildDispatchChallanPdf(
+  dispatch: DispatchRecord,
+  co: CompanyProfile,
+  opts: { quoteNumber?: string; ewayExpiryDate?: string } = {},
+): jsPDF {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210;
+  const M = 14;
+  const companyName = co.name || 'Your Company';
+
+  doc.setFillColor(...BLUE);
+  doc.rect(0, 0, W, 30, 'F');
+  doc.setTextColor(255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(companyName, M, 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  const coLines = [
+    co.address,
+    [co.phone && 'Ph: ' + co.phone, co.email].filter(Boolean).join('  |  '),
+    co.gstin && 'GSTIN: ' + co.gstin,
+  ].filter(Boolean) as string[];
+  if (coLines.length) doc.text(doc.splitTextToSize(coLines.join('\n'), 120), M, 17.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text('DELIVERY CHALLAN', W - M, 12, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const metaLines = [`Challan No: ${dispatch.challanNo}`, `Date: ${showDate(dispatch.dispatchDate)}`];
+  if (opts.quoteNumber) metaLines.push(`Quote: ${opts.quoteNumber}`);
+  doc.text(metaLines.join('\n'), W - M, 18, { align: 'right' });
+
+  doc.setTextColor(110);
+  doc.setFontSize(8.5);
+  doc.text('DELIVER TO', M, 39);
+  doc.setTextColor(20);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.text(dispatch.customerName || '-', M, 45);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const addrLines = doc.splitTextToSize(dispatch.deliveryAddress || '-', 105);
+  doc.text(addrLines, M, 50);
+
+  // Logistics block on the right
+  const logLines = [
+    `Status: ${dispatch.status}`,
+    dispatch.driverName && `Driver: ${dispatch.driverName}${dispatch.driverMobile ? ` (${dispatch.driverMobile})` : ''}`,
+    dispatch.vehicleNo && `Vehicle: ${dispatch.vehicleNo}`,
+    dispatch.ewayBillNo && `E-Way Bill: ${dispatch.ewayBillNo}`,
+    dispatch.ewayBillNo && dispatch.ewayBillDate && `EWB Date: ${showDate(dispatch.ewayBillDate)}${opts.ewayExpiryDate ? ` (Valid till ${showDate(opts.ewayExpiryDate)})` : ''}`,
+  ].filter(Boolean) as string[];
+  doc.setFontSize(8.5);
+  doc.text(logLines.join('\n'), W - M, 42, { align: 'right' });
+
+  const startY = Math.max(50 + addrLines.length * 4.5, 42 + logLines.length * 4.2) + 6;
+
+  autoTable(doc, {
+    startY,
+    margin: { left: M, right: M },
+    head: [['#', 'Cat No.', 'Description', 'Qty']],
+    body: dispatch.items.map((it, idx) => [idx + 1, it.cat || '-', it.desc || '-', it.qty]),
+    styles: { fontSize: 9, cellPadding: 2.5, lineColor: [225, 230, 240], lineWidth: 0.1 },
+    headStyles: { fillColor: BLUE, textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [246, 248, 252] },
+    columnStyles: {
+      0: { cellWidth: 10 },
+      1: { cellWidth: 38, fontStyle: 'bold' },
+      2: { cellWidth: 'auto' },
+      3: { cellWidth: 20, halign: 'right' },
+    },
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let y = ((doc as any).lastAutoTable?.finalY ?? startY) + 8;
+  const totalQty = dispatch.items.reduce((s, it) => s + it.qty, 0);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(`Total Items: ${dispatch.items.length}   |   Total Quantity: ${totalQty}`, W - M, y, { align: 'right' });
+  y += 8;
+
+  if (dispatch.notes.trim()) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('Dispatch Notes:', M, y);
+    y += 4.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    const nl = doc.splitTextToSize(dispatch.notes.trim(), W - 2 * M);
+    doc.text(nl, M, y);
+    y += nl.length * 4.2 + 6;
+  }
+
+  const sy = Math.min(Math.max(y + 18, 245), 278);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text('Receiver Signature', M, sy);
+  doc.setFont('helvetica', 'bold');
+  doc.text('For ' + companyName, W - M, sy - 10, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.text('Authorised Signatory', W - M, sy, { align: 'right' });
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(140);
+  doc.text(`${dispatch.challanNo}  ·  Delivery Challan`, W / 2, 292, { align: 'center' });
+  return doc;
+}
+
+export function downloadDispatchChallanPdf(
+  dispatch: DispatchRecord,
+  co: CompanyProfile,
+  opts: Parameters<typeof buildDispatchChallanPdf>[2] = {},
+) {
+  const safe = (s: string) => s.replace(/[^\w\- ]+/g, '').trim();
+  const name = `${safe(dispatch.challanNo) || 'Challan'} ${safe(dispatch.customerName) || 'Customer'}.pdf`;
+  buildDispatchChallanPdf(dispatch, co, opts).save(name);
+}
+
+/** Builds a summary PDF for the currently filtered Reports view. */
+export function buildReportPdf(dashboard: ReportsDashboardData, co: CompanyProfile): jsPDF {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210;
+  const M = 14;
+  const companyName = co.name || 'Your Company';
+  const { range, kpis, funnel, pendingBalances, topCustomers } = dashboard;
+
+  doc.setFillColor(...BLUE);
+  doc.rect(0, 0, W, 28, 'F');
+  doc.setTextColor(255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text('BUSINESS REPORT', M, 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`${companyName}  ·  ${range.label} (${showDate(range.from)} – ${showDate(range.to)})`, M, 19);
+
+  autoTable(doc, {
+    startY: 36,
+    margin: { left: M, right: M },
+    head: [['Metric', 'Current', 'Previous', 'Change']],
+    body: [
+      ['Leads', String(kpis.leads.value), String(kpis.leads.prev), kpis.leads.delta.label],
+      ['Quoted Value', rs(kpis.quotedValue.value), rs(kpis.quotedValue.prev), kpis.quotedValue.delta.label],
+      ['Approved Value', rs(kpis.approvedValue.value), rs(kpis.approvedValue.prev), kpis.approvedValue.delta.label],
+      ['Win Rate', `${kpis.winRatePct.value}%`, `${kpis.winRatePct.prev}%`, kpis.winRatePct.delta.label],
+      ['Collected', rs(kpis.collected.value), rs(kpis.collected.prev), kpis.collected.delta.label],
+      ['Pending Receivable', rs(kpis.pendingReceivable.value), rs(kpis.pendingReceivable.prev), kpis.pendingReceivable.delta.label],
+      ['Dispatched', String(kpis.dispatched.value), String(kpis.dispatched.prev), kpis.dispatched.delta.label],
+      ['Low Stock SKUs', String(kpis.lowStock.value), String(kpis.lowStock.prev), '-'],
+    ],
+    styles: { fontSize: 9, cellPadding: 2.5 },
+    headStyles: { fillColor: BLUE, textColor: 255, fontStyle: 'bold' },
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let y = ((doc as any).lastAutoTable?.finalY ?? 90) + 8;
+  autoTable(doc, {
+    startY: y,
+    margin: { left: M, right: M },
+    head: [['Funnel Stage', 'Count', 'Conversion vs Prev']],
+    body: funnel.map((f) => [f.label, f.count, `${f.pctFromPrev}%`]),
+    styles: { fontSize: 8.5, cellPadding: 2 },
+    headStyles: { fillColor: [30, 64, 175], textColor: 255 },
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  y = ((doc as any).lastAutoTable?.finalY ?? 140) + 8;
+  if (topCustomers.length) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: M, right: M },
+      head: [['Top Customer', 'Quotes', 'Order Value', 'Balance']],
+      body: topCustomers.map((c) => [c.customer, c.quoteCount, rs(c.amount), rs(c.balance)]),
+      styles: { fontSize: 8.5, cellPadding: 2 },
+      headStyles: { fillColor: [4, 120, 87], textColor: 255 },
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    y = ((doc as any).lastAutoTable?.finalY ?? 190) + 8;
+  }
+
+  if (pendingBalances.length) {
+    if (y > 235) {
+      doc.addPage();
+      y = 18;
+    }
+    autoTable(doc, {
+      startY: y,
+      margin: { left: M, right: M },
+      head: [['Quote', 'Customer', 'Due Date', 'Overdue', 'Balance Due']],
+      body: pendingBalances.slice(0, 25).map((r) => [
+        r.quote.number || 'Draft',
+        r.customer,
+        showDate(r.dueDate),
+        r.overdueDays > 0 ? `${r.overdueDays}d` : '-',
+        rs(r.summary.balanceDue),
+      ]),
+      styles: { fontSize: 8.2, cellPadding: 2 },
+      headStyles: { fillColor: [185, 28, 28], textColor: 255 },
+    });
+  }
+
+  const pages = doc.getNumberOfPages();
+  for (let p = 1; p <= pages; p += 1) {
+    doc.setPage(p);
+    doc.setFontSize(7.5);
+    doc.setTextColor(140);
+    doc.text(`${companyName}  ·  Page ${p} of ${pages}`, W / 2, 292, { align: 'center' });
+  }
+  return doc;
+}
+
+export function downloadReportPdf(dashboard: ReportsDashboardData, co: CompanyProfile) {
+  buildReportPdf(dashboard, co).save(`business-report-${dashboard.range.from}-to-${dashboard.range.to}.pdf`);
 }

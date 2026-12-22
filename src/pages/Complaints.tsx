@@ -1,7 +1,14 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
 import { FieldError } from '../components/FieldError';
-import { uid } from '../lib/format';
+import { showDate, todayISO, uid } from '../lib/format';
+import {
+  buildComplaintCustomerUpdate,
+  checkComplaintWarranty,
+  COMPLAINT_SLA_HOURS,
+  getComplaintSlaStatus,
+  getRepeatComplaintCount,
+} from '../lib/operations';
 import {
   focusFirstError,
   normalizeIndianMobile,
@@ -22,6 +29,7 @@ const STATUS_COLOR: Record<ComplaintStatus, string> = {
 
 export default function Complaints() {
   const {
+    profile,
     complaints,
     quotes,
     dispatches,
@@ -52,9 +60,39 @@ export default function Complaints() {
   const [spareQtyErr, setSpareQtyErr] = useState<string | undefined>();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const formRef = useRef<HTMLFormElement>(null);
+  const today = todayISO();
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const empName = (id?: string) => employees.find((e) => e.id === id)?.name || 'Unassigned';
+
+  const formWarranty = useMemo(
+    () => checkComplaintWarranty({ quoteId: quoteId || undefined, dispatchId: dispatchId || undefined }, quotes, dispatches, today),
+    [quoteId, dispatchId, quotes, dispatches, today],
+  );
+  const formRepeatCount = useMemo(
+    () =>
+      customerName.trim() || mobile.trim()
+        ? getRepeatComplaintCount({ id: editingId ?? '__new__', mobile, customerName }, complaints)
+        : 0,
+    [editingId, mobile, customerName, complaints],
+  );
+
+  async function copyCustomerUpdate(c: Complaint) {
+    const sla = getComplaintSlaStatus(c, nowMs);
+    const text = buildComplaintCustomerUpdate(c, sla.label, empName(c.assignedEmployeeId), profile.name);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Customer update text copied');
+    } catch {
+      toast('Copy blocked by browser');
+    }
+  }
 
   const errors = useMemo(() => {
     const errs: Record<string, string> = {};
@@ -250,12 +288,12 @@ export default function Complaints() {
               </select>
             </div>
             <div className="field">
-              <label>Priority</label>
+              <label>Priority (SLA Target)</label>
               <select value={priority} onChange={(e) => setPriority(e.target.value as ComplaintPriority)}>
-                <option value="Low">Low</option>
-                <option value="Medium">Medium</option>
-                <option value="High">High</option>
-                <option value="Critical">Critical</option>
+                <option value="Low">Low ({COMPLAINT_SLA_HOURS.Low}h SLA)</option>
+                <option value="Medium">Medium ({COMPLAINT_SLA_HOURS.Medium}h SLA)</option>
+                <option value="High">High ({COMPLAINT_SLA_HOURS.High}h SLA)</option>
+                <option value="Critical">Critical ({COMPLAINT_SLA_HOURS.Critical}h SLA)</option>
               </select>
             </div>
             <div className="field">
@@ -284,6 +322,26 @@ export default function Complaints() {
               <FieldError error={showErr('resolutionNotes')} />
             </div>
           </div>
+
+          {(formWarranty.status !== 'unknown' || formRepeatCount > 0) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              {formWarranty.status === 'in_warranty' && (
+                <span className="badge green">
+                  In warranty till {showDate(formWarranty.expiryDate)} ({formWarranty.sourceLabel}, {formWarranty.daysRemaining}d left)
+                </span>
+              )}
+              {formWarranty.status === 'expired' && (
+                <span className="badge red">
+                  Out of warranty (expired {showDate(formWarranty.expiryDate)} · {formWarranty.sourceLabel})
+                </span>
+              )}
+              {formRepeatCount > 0 && (
+                <span className="badge amber">
+                  Repeat complaint: {formRepeatCount} prior ticket{formRepeatCount === 1 ? '' : 's'} for this customer
+                </span>
+              )}
+            </div>
+          )}
 
           <div style={{ marginTop: 12 }}>
             <div className="small strong" style={{ marginBottom: 6 }}>Spares Used (deducted from Inventory when Resolved/Closed)</div>
@@ -351,39 +409,69 @@ export default function Complaints() {
                 <tr>
                   <th>Ticket</th>
                   <th>Customer</th>
-                  <th>Issue</th>
+                  <th>Issue &amp; Warranty</th>
                   <th>Technician</th>
-                  <th>Priority</th>
+                  <th>Priority / SLA</th>
                   <th>Status</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody>
-                {complaints.map((c) => (
-                  <tr key={c.id}>
-                    <td className="cat">{c.ticketNo}</td>
-                    <td>
-                      <div className="strong">{c.customerName}</div>
-                      <div className="desc">{c.mobile}</div>
-                    </td>
-                    <td>
-                      <div className="strong small">{c.category}</div>
-                      <div className="desc">{c.description}</div>
-                    </td>
-                    <td className="small">{empName(c.assignedEmployeeId)}</td>
-                    <td><span className={`badge ${c.priority === 'Critical' || c.priority === 'High' ? 'red' : 'gray'}`}>{c.priority}</span></td>
-                    <td><span className={`badge ${STATUS_COLOR[c.status]}`}>{c.status}</span></td>
-                    <td className="row-actions">
-                      <button className="btn small" onClick={() => loadEdit(c)}>Manage</button>
-                      <button
-                        className="btn small danger"
-                        onClick={() => {
-                          if (window.confirm(`Delete ticket ${c.ticketNo}?`)) removeComplaint(c.id);
-                        }}
-                      >Delete</button>
-                    </td>
-                  </tr>
-                ))}
+                {complaints.map((c) => {
+                  const sla = getComplaintSlaStatus(c, nowMs);
+                  const warranty = checkComplaintWarranty(c, quotes, dispatches, today);
+                  const repeatCount = getRepeatComplaintCount(c, complaints);
+                  return (
+                    <tr key={c.id}>
+                      <td className="cat">
+                        <div>{c.ticketNo}</div>
+                        {repeatCount > 0 && (
+                          <span className="badge amber" style={{ marginTop: 4 }}>Repeat ×{repeatCount + 1}</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="strong">{c.customerName}</div>
+                        <div className="desc">{c.mobile}</div>
+                      </td>
+                      <td>
+                        <div className="strong small">{c.category}</div>
+                        <div className="desc">{c.description}</div>
+                        {warranty.status !== 'unknown' && (
+                          <div style={{ marginTop: 4 }}>
+                            <span className={`badge ${warranty.status === 'in_warranty' ? 'green' : 'red'}`}>
+                              {warranty.status === 'in_warranty' ? 'In Warranty' : 'Warranty Expired'} · {showDate(warranty.expiryDate)}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="small">{empName(c.assignedEmployeeId)}</td>
+                      <td>
+                        <span className={`badge ${c.priority === 'Critical' || c.priority === 'High' ? 'red' : 'gray'}`}>{c.priority}</span>
+                        <div
+                          className="small"
+                          style={{
+                            marginTop: 4,
+                            fontWeight: 600,
+                            color: sla.isClosed ? 'var(--muted)' : sla.isOverdue ? 'var(--red)' : 'var(--green)',
+                          }}
+                        >
+                          {sla.label}
+                        </div>
+                      </td>
+                      <td><span className={`badge ${STATUS_COLOR[c.status]}`}>{c.status}</span></td>
+                      <td className="row-actions">
+                        <button className="btn small" onClick={() => void copyCustomerUpdate(c)}>Copy Update</button>
+                        <button className="btn small" onClick={() => loadEdit(c)}>Manage</button>
+                        <button
+                          className="btn small danger"
+                          onClick={() => {
+                            if (window.confirm(`Delete ticket ${c.ticketNo}?`)) removeComplaint(c.id);
+                          }}
+                        >Delete</button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

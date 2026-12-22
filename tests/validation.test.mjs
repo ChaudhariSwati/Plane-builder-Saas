@@ -6,6 +6,7 @@ import {
   validateAmount,
   validateDate,
   validateEmail,
+  validateEwayBillNo,
   validateGstin,
   validateIfsc,
   validateMobile,
@@ -116,4 +117,21 @@ test('validateUploadFile, validateRequiredColumns, and validateQuoteForAction bl
   assert.ok(quoteErrs.partyMobile);
   assert.ok(quoteErrs.partyGstin);
   assert.ok(quoteErrs.items);
+});
+
+test('validateEwayBillNo enforces 12 numeric digits and validateQuoteForAction checks paymentDueDate', () => {
+  assert.deepEqual(validateEwayBillNo(''), { ok: true, value: '' });
+  assert.deepEqual(validateEwayBillNo('1234 5678 9012'), { ok: true, value: '123456789012' });
+  assert.equal(validateEwayBillNo('12345678901').ok, false);
+  assert.equal(validateEwayBillNo('12345678901A').ok, false);
+  assert.equal(validateEwayBillNo('', { required: true }).ok, false);
+
+  const dueErrs = validateQuoteForAction({
+    date: '2026-12-17',
+    paymentDueDate: '2026-12-10',
+    gstRate: 18,
+    party: { name: 'ABC', mobile: '', address: '', gstin: '' },
+    items: [{ id: '1', cat: 'X', qty: 1, disc: 0 }],
+  });
+  assert.ok(dueErrs.paymentDueDate);
 });

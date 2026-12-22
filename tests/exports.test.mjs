@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
-import { buildQuotePdf } from '../src/lib/pdf.ts';
-import { buildQuoteExcelRows, readPriceFile, toPriceRows } from '../src/lib/excel.ts';
+import { buildDispatchChallanPdf, buildPaymentReceiptPdf, buildQuotePdf } from '../src/lib/pdf.ts';
+import { buildQuoteExcelRows, readInventoryImportFile, readPriceFile, toPriceRows } from '../src/lib/excel.ts';
 import { quoteTotals } from '../src/lib/pricing.ts';
 
 const sampleQuote = {
@@ -124,4 +124,79 @@ test('section headings render in PDF and Excel without affecting totals or item 
   const productRow = excelRows.find((r) => r[1] === 'DN1-100D');
   assert.ok(productRow);
   assert.equal(productRow[0], 1);
+});
+
+test('buildPaymentReceiptPdf and buildDispatchChallanPdf generate valid PDFs', () => {
+  const receiptDoc = buildPaymentReceiptPdf(
+    {
+      id: 'pay-abcdef',
+      quoteId: 'q1',
+      customerName: 'Sharma Electricals',
+      amount: 5000,
+      date: '2026-12-15',
+      mode: 'UPI',
+      reference: 'UTR998877',
+      milestone: 'Advance',
+      notes: 'Received on UPI',
+      createdAt: '2026-12-15T10:00:00Z',
+    },
+    sampleCompany,
+    { quoteNumber: 'Q-0001', orderTotal: 14160, totalPaid: 5000, balanceDue: 9160, receivedByName: 'Amit' },
+  );
+  const receiptBytes = new Uint8Array(receiptDoc.output('arraybuffer'));
+  assert.equal(String.fromCharCode(...receiptBytes.slice(0, 5)), '%PDF-');
+
+  const challanDoc = buildDispatchChallanPdf(
+    {
+      id: 'd1',
+      challanNo: 'DC-0001',
+      quoteId: 'q1',
+      customerName: 'Sharma Electricals',
+      deliveryAddress: 'Lucknow',
+      items: [{ id: 'dl1', cat: 'DN1-100D', desc: 'MCCB 100A 4P', qty: 2 }],
+      driverName: 'Ramesh',
+      driverMobile: '9876543210',
+      vehicleNo: 'UP32AB1234',
+      ewayBillNo: '123456789012',
+      ewayBillDate: '2026-12-15',
+      dispatchDate: '2026-12-15',
+      status: 'Dispatched',
+      stockDeducted: true,
+      notes: 'Handle with care',
+      createdAt: '2026-12-15T10:00:00Z',
+      updatedAt: '2026-12-15T10:00:00Z',
+    },
+    sampleCompany,
+    { quoteNumber: 'Q-0001', ewayExpiryDate: '2026-12-16' },
+  );
+  const challanBytes = new Uint8Array(challanDoc.output('arraybuffer'));
+  assert.equal(String.fromCharCode(...challanBytes.slice(0, 5)), '%PDF-');
+});
+
+test('readInventoryImportFile validates headers, duplicates, and row values', async () => {
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Cat No.', 'Name', 'Brand', 'Unit', 'Stock Qty', 'Reorder Level', 'Unit Cost'],
+    ['NEW-100', 'MCCB 100A', 'ABB', 'Nos', 12, 4, 4500],
+    ['EXIST-1', 'Duplicate Existing', 'L&T', 'Nos', 5, 2, 1000],
+    ['BAD-QTY', 'Bad Quantity', 'L&T', 'Nos', -3, 2, 1000],
+    ['', 'Missing Cat', 'L&T', 'Nos', 5, 2, 1000],
+    ['NEW-100', 'Duplicate In File', 'ABB', 'Nos', 2, 1, 4500],
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+  const preview = await readInventoryImportFile({ arrayBuffer: async () => buf }, new Set(['EXIST-1']), '2026-12-22T00:00:00Z');
+  assert.equal(preview.headerError, null);
+  assert.equal(preview.validItems.length, 1);
+  assert.equal(preview.validItems[0].cat, 'NEW-100');
+  assert.equal(preview.validItems[0].stockQty, 12);
+  assert.equal(preview.skippedDuplicates, 2);
+  assert.equal(preview.issues.length, 4);
+
+  const badWb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(badWb, XLSX.utils.aoa_to_sheet([['Foo', 'Bar']]), 'Bad');
+  const badBuf = XLSX.write(badWb, { type: 'array', bookType: 'xlsx' });
+  const badPreview = await readInventoryImportFile({ arrayBuffer: async () => badBuf });
+  assert.ok(badPreview.headerError);
 });

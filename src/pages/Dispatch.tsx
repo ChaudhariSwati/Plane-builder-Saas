@@ -1,12 +1,21 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
 import { FieldError } from '../components/FieldError';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
-import { quotePaymentSummary, remainingQuoteItemsToDispatch } from '../lib/operations';
+import {
+  checkDispatchStockShortages,
+  DISPATCH_STATUS_FLOW,
+  getEwayBillStatus,
+  nextDispatchStatus,
+  quoteDispatchProgress,
+  quotePaymentSummary,
+  remainingQuoteItemsToDispatch,
+} from '../lib/operations';
 import {
   focusFirstError,
   normalizeIndianMobile,
   validateDate,
+  validateEwayBillNo,
   validateMobile,
   validateQuantity,
   validateText,
@@ -23,6 +32,7 @@ const STATUS_COLOR: Record<DispatchStatus, string> = {
 
 export default function Dispatch() {
   const {
+    profile,
     quotes,
     payments,
     inventory,
@@ -56,13 +66,44 @@ export default function Dispatch() {
   const [manualQtyErr, setManualQtyErr] = useState<string | undefined>();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const formRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const selectedQuote = useMemo(() => quotes.find((q) => q.id === quoteId), [quotes, quoteId]);
   const paymentCheck = useMemo(
-    () => (selectedQuote ? quotePaymentSummary(selectedQuote, payments) : null),
-    [selectedQuote, payments],
+    () => (selectedQuote ? quotePaymentSummary(selectedQuote, payments, quotes) : null),
+    [selectedQuote, payments, quotes],
   );
+  const dispatchProgress = useMemo(
+    () => (selectedQuote ? quoteDispatchProgress(selectedQuote, dispatches) : []),
+    [selectedQuote, dispatches],
+  );
+  const existingEditing = useMemo(
+    () => (editingId ? dispatches.find((d) => d.id === editingId) : undefined),
+    [editingId, dispatches],
+  );
+  const stockShortages = useMemo(
+    () =>
+      checkDispatchStockShortages(lines, inventory, {
+        quote: selectedQuote,
+        alreadyDeducted: existingEditing?.stockDeducted,
+      }),
+    [lines, inventory, selectedQuote, existingEditing],
+  );
+  const ewayStatus = useMemo(
+    () => getEwayBillStatus(ewayBillNo, ewayBillDate, nowMs),
+    [ewayBillNo, ewayBillDate, nowMs],
+  );
+  const statusOptions = useMemo<DispatchStatus[]>(() => {
+    const base = [...DISPATCH_STATUS_FLOW];
+    if (!base.includes(status)) base.unshift(status);
+    return base;
+  }, [status]);
 
   const errors = useMemo(() => {
     const errs: Record<string, string> = {};
@@ -80,6 +121,10 @@ export default function Dispatch() {
     if (!dNameRes.ok) errs.driverName = dNameRes.error!;
     const dmRes = validateMobile(driverMobile, { required: false, label: 'Driver mobile' });
     if (!dmRes.ok) errs.driverMobile = dmRes.error!;
+    if (ewayBillNo.trim()) {
+      const ewbNumRes = validateEwayBillNo(ewayBillNo, { required: false });
+      if (!ewbNumRes.ok) errs.ewayBillNo = ewbNumRes.error!;
+    }
     if (ewayBillNo.trim() || ewayBillDate) {
       const ewRes = validateDate(ewayBillDate, 'E-Way Bill Date', {
         required: Boolean(ewayBillNo.trim()),
@@ -175,6 +220,28 @@ export default function Dispatch() {
     setManualQtyErr(undefined);
   }
 
+  async function downloadChallan(d: DispatchRecord) {
+    const linked = quotes.find((q) => q.id === d.quoteId);
+    const ewb = getEwayBillStatus(d.ewayBillNo, d.ewayBillDate, nowMs);
+    const { downloadDispatchChallanPdf } = await import('../lib/pdf');
+    downloadDispatchChallanPdf(d, profile, {
+      quoteNumber: linked?.number,
+      ewayExpiryDate: ewb.expiresDate || undefined,
+    });
+    toast(`${d.challanNo} PDF downloaded`);
+  }
+
+  async function advanceStatus(d: DispatchRecord) {
+    const next = nextDispatchStatus(d.status);
+    if (!next) return;
+    await upsertDispatch({ ...d, status: next, updatedAt: new Date().toISOString() });
+    toast(
+      !d.stockDeducted && (next === 'Dispatched' || next === 'Delivered')
+        ? `${d.challanNo} → ${next} (stock deducted)`
+        : `${d.challanNo} → ${next}`,
+    );
+  }
+
   async function saveDispatch(e: React.FormEvent) {
     e.preventDefault();
     setSubmitted(true);
@@ -248,8 +315,9 @@ export default function Dispatch() {
             <div className="field">
               <label>Dispatch Status</label>
               <select value={status} onChange={(e) => setStatus(e.target.value as DispatchStatus)}>
-                {Object.keys(STATUS_COLOR).map((st) => <option key={st} value={st}>{st}</option>)}
+                {statusOptions.map((st) => <option key={st} value={st}>{st}</option>)}
               </select>
+              <div className="small muted">Flow: Ready → Dispatched → Delivered</div>
             </div>
             <div className={`field${showErr('customerName') ? ' has-error' : ''}`}>
               <label>Customer / Party Name <span className="req">*</span></label>
@@ -287,6 +355,40 @@ export default function Dispatch() {
           {paymentCheck && paymentCheck.balanceDue > 0 && (
             <div className="hint err" style={{ marginBottom: 10 }}>
               Payment gate warning: Balance due on {selectedQuote?.number} is {inr(paymentCheck.balanceDue)} ({paymentCheck.status}).
+            </div>
+          )}
+
+          {dispatchProgress.length > 0 && (
+            <div style={{ marginBottom: 12, padding: 12, borderRadius: 10, border: '1px solid var(--line)', background: '#f9fafb' }}>
+              <div className="small strong" style={{ marginBottom: 6 }}>
+                Partial Dispatch Tracker — {selectedQuote?.number || 'Selected Quote'} (Dispatched vs Ordered)
+              </div>
+              <div className="table-wrap" style={{ marginTop: 0 }}>
+                <table className="items">
+                  <thead>
+                    <tr>
+                      <th>Cat No.</th>
+                      <th>Description</th>
+                      <th className="r">Ordered</th>
+                      <th className="r">Dispatched</th>
+                      <th className="r">Remaining</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dispatchProgress.map((row) => (
+                      <tr key={row.cat}>
+                        <td className="cat">{row.cat}</td>
+                        <td className="small">{row.desc}</td>
+                        <td className="r nowrap">{row.orderedQty}</td>
+                        <td className="r nowrap green">{row.dispatchedQty}</td>
+                        <td className="r nowrap strong" style={{ color: row.remainingQty > 0 ? '#b45309' : 'var(--green)' }}>
+                          {row.remainingQty}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -341,9 +443,23 @@ export default function Dispatch() {
               <label>Vehicle Number</label>
               <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="e.g. UP32AB1234" />
             </div>
-            <div className="field">
-              <label>E-Way Bill Number</label>
-              <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit E-Way bill no." />
+            <div className={`field${showErr('ewayBillNo') ? ' has-error' : ''}`}>
+              <label>E-Way Bill Number (12 digits)</label>
+              <input
+                value={ewayBillNo}
+                inputMode="numeric"
+                maxLength={14}
+                aria-invalid={Boolean(showErr('ewayBillNo'))}
+                onChange={(e) => setEwayBillNo(e.target.value)}
+                onBlur={() => touch('ewayBillNo')}
+                placeholder="12-digit E-Way bill no."
+              />
+              <FieldError error={showErr('ewayBillNo')} />
+              {ewayStatus.hasNumber && ewayStatus.validFormat && ewayStatus.label && (
+                <div className="small" style={{ color: ewayStatus.isExpired ? 'var(--red)' : 'var(--green)', fontWeight: 600 }}>
+                  {ewayStatus.label}{ewayStatus.expiresDate ? ` (valid till ${showDate(ewayStatus.expiresDate)})` : ''}
+                </div>
+              )}
             </div>
             <div className={`field${showErr('ewayBillDate') ? ' has-error' : ''}`}>
               <label>E-Way Bill Date</label>
@@ -428,6 +544,13 @@ export default function Dispatch() {
             </div>
           )}
 
+          {stockShortages.length > 0 && (
+            <div className="hint" style={{ color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: '8px 12px', marginTop: 10 }}>
+              <strong>Insufficient stock warning:</strong>{' '}
+              {stockShortages.map((s) => `${s.cat} needs ${s.requested}, only ${s.available} available (short ${s.shortage})`).join(' · ')}
+            </div>
+          )}
+
           <div className="field" style={{ marginTop: 12 }}>
             <label>Dispatch Notes</label>
             <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Packing / transporter notes" />
@@ -459,36 +582,60 @@ export default function Dispatch() {
                 </tr>
               </thead>
               <tbody>
-                {dispatches.map((d) => (
-                  <tr key={d.id}>
-                    <td className="cat">{d.challanNo}</td>
-                    <td className="nowrap">{showDate(d.dispatchDate)}</td>
-                    <td>
-                      <div className="strong">{d.customerName}</div>
-                      <div className="desc">{d.deliveryAddress || '—'}</div>
-                    </td>
-                    <td className="small">
-                      {d.items.map((i) => `${i.cat} × ${i.qty}`).join(', ')}
-                    </td>
-                    <td className="small">
-                      <div>{d.driverName || '—'} {d.driverMobile ? `(${d.driverMobile})` : ''}</div>
-                      <div className="muted">{d.vehicleNo || 'No vehicle'} {d.ewayBillNo ? `· EWB: ${d.ewayBillNo}` : ''}</div>
-                    </td>
-                    <td>
-                      <span className={`badge ${STATUS_COLOR[d.status]}`}>{d.status}</span>
-                      {d.stockDeducted && <div className="small green">Stock deducted</div>}
-                    </td>
-                    <td className="row-actions">
-                      <button className="btn small" onClick={() => editDispatch(d)}>Edit</button>
-                      <button
-                        className="btn small danger"
-                        onClick={() => {
-                          if (window.confirm(`Delete dispatch ${d.challanNo}?`)) removeDispatch(d.id);
-                        }}
-                      >Delete</button>
-                    </td>
-                  </tr>
-                ))}
+                {dispatches.map((d) => {
+                  const ewb = getEwayBillStatus(d.ewayBillNo, d.ewayBillDate, nowMs);
+                  const nextSt = nextDispatchStatus(d.status);
+                  const shortages = checkDispatchStockShortages(d.items, inventory, {
+                    quote: quotes.find((q) => q.id === d.quoteId),
+                    alreadyDeducted: d.stockDeducted,
+                  });
+                  return (
+                    <tr key={d.id}>
+                      <td className="cat">{d.challanNo}</td>
+                      <td className="nowrap">{showDate(d.dispatchDate)}</td>
+                      <td>
+                        <div className="strong">{d.customerName}</div>
+                        <div className="desc">{d.deliveryAddress || '—'}</div>
+                      </td>
+                      <td className="small">
+                        <div>{d.items.map((i) => `${i.cat} × ${i.qty}`).join(', ')}</div>
+                        {shortages.length > 0 && (
+                          <div className="small" style={{ color: '#b45309' }}>
+                            Low stock for {shortages.map((s) => s.cat).join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="small">
+                        <div>{d.driverName || '—'} {d.driverMobile ? `(${d.driverMobile})` : ''}</div>
+                        <div className="muted">{d.vehicleNo || 'No vehicle'} {d.ewayBillNo ? `· EWB: ${d.ewayBillNo}` : ''}</div>
+                        {ewb.hasNumber && (
+                          <div className="small" style={{ color: !ewb.validFormat || ewb.isExpired ? 'var(--red)' : 'var(--green)', fontWeight: 600 }}>
+                            {!ewb.validFormat ? ewb.error : ewb.label}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`badge ${STATUS_COLOR[d.status]}`}>{d.status}</span>
+                        {d.stockDeducted && <div className="small green">Stock deducted</div>}
+                      </td>
+                      <td className="row-actions">
+                        {nextSt && (
+                          <button className="btn small" onClick={() => void advanceStatus(d)}>
+                            → {nextSt}
+                          </button>
+                        )}
+                        <button className="btn small" onClick={() => void downloadChallan(d)}>Challan PDF</button>
+                        <button className="btn small" onClick={() => editDispatch(d)}>Edit</button>
+                        <button
+                          className="btn small danger"
+                          onClick={() => {
+                            if (window.confirm(`Delete dispatch ${d.challanNo}?`)) removeDispatch(d.id);
+                          }}
+                        >Delete</button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

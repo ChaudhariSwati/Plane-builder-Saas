@@ -3,25 +3,42 @@ import assert from 'node:assert/strict';
 import {
   applyInventoryDelta,
   availableStock,
+  buildComplaintCustomerUpdate,
   buildDashboardAnalytics,
   buildDashboardData,
   buildPartyFromLead,
+  buildPaymentAgingBuckets,
   buildReportsSummary,
+  buildWhatsAppPaymentReminder,
+  checkComplaintWarranty,
+  checkDispatchStockShortages,
   collectNotifications,
   collectSavedParties,
   createQuoteRevision,
   filterSavedParties,
+  filterUnreadNotifications,
+  findDuplicatePaymentReferences,
   followUpUrgency,
+  getComplaintSlaStatus,
+  getEwayBillStatus,
   getLatestRevisionQuotes,
+  getQuotePaymentDueDate,
   getQuoteRevisionChain,
+  getRepeatComplaintCount,
   isLowStock,
   isQuoteReadOnly,
   markFollowUpDone,
+  nextDispatchStatus,
+  pruneDismissedNotifications,
+  quoteDispatchProgress,
+  quoteOverdueDays,
   quotePaymentSummary,
   reconcileQuoteStockReservation,
   remainingQuoteItemsToDispatch,
   rescheduleFollowUp,
   searchWorkspace,
+  stockValueByBrand,
+  suggestReorderQty,
 } from '../src/lib/operations.ts';
 import { validateQuoteForAction } from '../src/lib/validation.ts';
 import { validateBackupPayload } from '../src/services/storage.ts';
@@ -231,11 +248,15 @@ test('global search, notifications, and reports aggregate across modules', () =>
   });
   assert.equal(hits.length, 3);
 
+  const overdueQuote = { ...sampleQuote, paymentDueDate: '2026-12-08' };
+  const slaBreachedComp = { ...comp, createdAt: '2026-12-09T00:00:00Z' }; // High SLA 24h breached on Dec 11
   const alerts = collectNotifications(
-    { leads: [sampleLead], quotes: [sampleQuote], payments: [], inventory: [invItem], complaints: [comp] },
+    { leads: [sampleLead], quotes: [overdueQuote], payments: [], inventory: [invItem], complaints: [slaBreachedComp] },
     '2026-12-11',
+    '2026-12-11T12:00:00Z',
   );
-  assert.equal(alerts.length, 5);
+  assert.equal(alerts.length, 4);
+  assert.deepEqual(new Set(alerts.map((a) => a.category)), new Set(['followup', 'inventory', 'complaint', 'payment']));
 
   const summary = buildReportsSummary(
     { leads: [sampleLead], quotes: [sampleQuote], payments: [], inventory: [invItem], dispatches: [], complaints: [comp], employees: [emp] },
@@ -485,4 +506,143 @@ test('validateQuoteForAction permits section headings without affecting product 
     assert.equal(backup.backup.stores.quotes[0].value.items[0].kind, 'section');
     assert.equal(backup.backup.stores.quotes[0].value.items[1].hsn, '8536');
   }
+});
+
+test('notification dismiss stays dismissed until underlying item changes', () => {
+  const invItem = {
+    id: 'inv1', cat: 'DN1-100D', name: 'MCCB', brand: 'L&T', unit: 'Nos',
+    stockQty: 2, reservedQty: 0, reorderLevel: 5, unitPrice: 1000, updatedAt: '',
+  };
+  const first = collectNotifications(
+    { leads: [], quotes: [], payments: [], inventory: [invItem], complaints: [] },
+    '2026-12-22',
+    '2026-12-22T10:00:00Z',
+  );
+  assert.equal(first.length, 1);
+
+  const dismissed = { [first[0].id]: first[0].fingerprint };
+  assert.equal(filterUnreadNotifications(first, dismissed).length, 0);
+
+  // Stock drops further -> fingerprint changes -> alert reappears as unread
+  const changed = collectNotifications(
+    { leads: [], quotes: [], payments: [], inventory: [{ ...invItem, stockQty: 1 }], complaints: [] },
+    '2026-12-22',
+    '2026-12-22T10:00:00Z',
+  );
+  assert.equal(filterUnreadNotifications(changed, dismissed).length, 1);
+  assert.deepEqual(pruneDismissedNotifications(changed, dismissed), {});
+});
+
+test('payments aging buckets, overdue days, duplicate UTR warning, and WhatsApp reminder', () => {
+  const qCurrent = { ...sampleQuote, id: 'qc', date: '2026-12-10' }; // default Net 30 -> 2027-01-09
+  const q0_30 = { ...sampleQuote, id: 'q30', number: 'Q-0030', date: '2026-11-01', paymentDueDate: '2026-12-10' }; // 12d overdue
+  const q31_60 = { ...sampleQuote, id: 'q60', number: 'Q-0060', date: '2026-10-01', paymentDueDate: '2026-11-10' }; // 42d overdue
+  const q60p = { ...sampleQuote, id: 'q90', number: 'Q-0090', date: '2026-09-01', paymentDueDate: '2026-10-01' }; // 82d overdue
+
+  assert.equal(getQuotePaymentDueDate(qCurrent), '2027-01-09');
+  assert.equal(quoteOverdueDays(q0_30, 11800, '2026-12-22'), 12);
+
+  const rows = [qCurrent, q0_30, q31_60, q60p].map((q) => ({ quote: q, summary: quotePaymentSummary(q, []) }));
+  const aging = buildPaymentAgingBuckets(rows, '2026-12-22');
+  assert.equal(aging.current.count, 1);
+  assert.equal(aging.bucket0_30.count, 1);
+  assert.equal(aging.bucket31_60.count, 1);
+  assert.equal(aging.bucket60Plus.count, 1);
+  assert.equal(aging.overdueCount, 3);
+  assert.equal(aging.overdueAmount, 11800 * 3);
+
+  const dupes = findDuplicatePaymentReferences(
+    [{ id: 'p1', quoteId: 'q1', customerName: 'A', amount: 1000, date: '2026-12-10', mode: 'UPI', reference: 'utr 1234', milestone: 'Advance', notes: '', createdAt: '' }],
+    'UTR1234',
+  );
+  assert.equal(dupes.length, 1);
+
+  const msg = buildWhatsAppPaymentReminder(q0_30, rows[1].summary, '2026-12-10', 12, 'Panel Co');
+  assert.ok(msg.includes('Q-0030'));
+  assert.ok(msg.includes('12 days overdue'));
+  assert.ok(msg.includes('Panel Co'));
+});
+
+test('dispatch status flow, partial dispatch progress, stock shortage check, and E-Way status', () => {
+  assert.equal(nextDispatchStatus('Ready'), 'Dispatched');
+  assert.equal(nextDispatchStatus('Dispatched'), 'Delivered');
+  assert.equal(nextDispatchStatus('Delivered'), null);
+
+  const dispatches = [
+    {
+      id: 'd1', challanNo: 'DC-0001', quoteId: 'q1', customerName: 'Sharma', deliveryAddress: 'Lucknow',
+      items: [{ id: 'dl1', cat: 'DN1-100D', desc: 'MCCB', qty: 1 }],
+      driverName: '', driverMobile: '', vehicleNo: '', ewayBillNo: '', ewayBillDate: '',
+      dispatchDate: '2026-12-20', status: 'Dispatched', stockDeducted: true, notes: '', createdAt: '', updatedAt: '',
+    },
+  ];
+  const progress = quoteDispatchProgress(sampleQuote, dispatches);
+  assert.deepEqual(progress[0], { cat: 'DN1-100D', desc: 'MCCB 100A 4P', orderedQty: 2, dispatchedQty: 1, remainingQty: 1 });
+
+  const inv = [
+    { id: 'i1', cat: 'DN1-100D', name: 'MCCB', brand: 'L&T', unit: 'Nos', stockQty: 2, reservedQty: 2, reorderLevel: 1, unitPrice: 5000, updatedAt: '' },
+  ];
+  // Usable stock accounts for this quote's own reservation (2 reserved for q1)
+  const ownQuote = { ...sampleQuote, reservedByCat: { 'DN1-100D': 2 } };
+  assert.equal(checkDispatchStockShortages([{ id: 'x', cat: 'DN1-100D', desc: 'MCCB', qty: 2 }], inv, { quote: ownQuote }).length, 0);
+  assert.equal(checkDispatchStockShortages([{ id: 'x', cat: 'DN1-100D', desc: 'MCCB', qty: 3 }], inv, { quote: ownQuote })[0].shortage, 1);
+
+  const badEwb = getEwayBillStatus('12345', '2026-12-22', Date.parse('2026-12-22T12:00:00Z'));
+  assert.equal(badEwb.validFormat, false);
+  const validEwb = getEwayBillStatus('123456789012', '2026-12-22', Date.parse('2026-12-22T12:00:00Z'));
+  assert.equal(validEwb.validFormat, true);
+  assert.equal(validEwb.isExpired, false);
+  const expiredEwb = getEwayBillStatus('123456789012', '2026-12-19', Date.parse('2026-12-22T12:00:00Z'));
+  assert.equal(expiredEwb.isExpired, true);
+});
+
+test('inventory reorder suggestion and stock value by brand', () => {
+  const inv = [
+    { id: 'i1', cat: 'DN1-100D', name: 'MCCB', brand: 'L&T', unit: 'Nos', stockQty: 2, reservedQty: 0, reorderLevel: 5, unitPrice: 4000, updatedAt: '' },
+    { id: 'i2', cat: 'XT1', name: 'MCCB', brand: 'ABB', unit: 'Nos', stockQty: 4, reservedQty: 0, reorderLevel: 2, unitPrice: 3000, updatedAt: '' },
+  ];
+  const dispatches = [
+    {
+      id: 'd1', challanNo: 'DC-1', quoteId: '', customerName: 'X', deliveryAddress: '',
+      items: [{ id: 'l1', inventoryItemId: 'i1', cat: 'DN1-100D', desc: 'MCCB', qty: 10 }],
+      driverName: '', driverMobile: '', vehicleNo: '', ewayBillNo: '', ewayBillDate: '',
+      dispatchDate: '2026-12-15', status: 'Delivered', stockDeducted: true, notes: '', createdAt: '', updatedAt: '',
+    },
+  ];
+  const reorder = suggestReorderQty(inv[0], dispatches, '2026-12-22');
+  assert.equal(reorder.recentDispatched, 10);
+  assert.equal(reorder.suggestedQty, 8); // target 10 - avail 2 = 8
+
+  const byBrand = stockValueByBrand(inv);
+  assert.equal(byBrand[0].brand, 'ABB');
+  assert.equal(byBrand[0].totalValue, 12000);
+  assert.equal(byBrand[0].sharePct, 60);
+  assert.equal(byBrand[1].brand, 'L&T');
+  assert.equal(byBrand[1].totalValue, 8000);
+});
+
+test('complaints SLA countdown, warranty check, repeat flag, and customer update text', () => {
+  const c1 = {
+    id: 'c1', ticketNo: 'CMP-0001', customerName: 'Sharma', mobile: '9876543210',
+    siteAddress: 'Lucknow', quoteId: 'q1', category: 'Tripping', priority: 'Critical',
+    description: 'Trip', status: 'Open', sparesUsed: [], resolutionNotes: 'Checking relay',
+    createdAt: '2026-12-22T06:00:00Z', updatedAt: '2026-12-22T06:00:00Z',
+  };
+  const c2 = { ...c1, id: 'c2', ticketNo: 'CMP-0002' };
+
+  const slaOk = getComplaintSlaStatus(c1, Date.parse('2026-12-22T08:00:00Z'));
+  assert.equal(slaOk.isOverdue, false);
+  const slaLate = getComplaintSlaStatus(c1, Date.parse('2026-12-22T12:00:00Z'));
+  assert.equal(slaLate.isOverdue, true);
+
+  const inWar = checkComplaintWarranty(c1, [sampleQuote], [], '2026-12-22', 12);
+  assert.equal(inWar.status, 'in_warranty');
+  const expWar = checkComplaintWarranty(c1, [{ ...sampleQuote, date: '2025-01-01' }], [], '2026-12-22', 12);
+  assert.equal(expWar.status, 'expired');
+
+  assert.equal(getRepeatComplaintCount(c1, [c1, c2]), 1);
+  const updateMsg = buildComplaintCustomerUpdate(c1, slaLate.label, 'Amit', 'Panel Co');
+  assert.ok(updateMsg.includes('CMP-0001'));
+  assert.ok(updateMsg.includes('Checking relay'));
+  assert.ok(updateMsg.includes('Amit'));
 });

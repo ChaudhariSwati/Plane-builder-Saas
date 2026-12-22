@@ -12,9 +12,11 @@ import type {
   DispatchRecord,
   Employee,
   AttendanceRecord,
+  Holiday,
   InventoryItem,
   InventoryMovement,
   Lead,
+  LeaveRequest,
   PaymentRecord,
   PriceListMeta,
   PriceRow,
@@ -114,9 +116,22 @@ export const loadQuotes = () => loadSorted<Quote>('quotes');
 export const saveQuote = (q: Quote) => put('quotes', q.id, q);
 export const deleteQuote = (id: string) => del('quotes', id);
 
-/* ---------- small UI state (current draft) ---------- */
+/* ---------- small UI state (current draft & dismissed notifications) ---------- */
 export const loadDraft = () => get<Quote>('kv', 'draft');
 export const saveDraft = (q: Quote) => put('kv', 'draft', q);
+export const loadDismissedNotifications = async (): Promise<Record<string, string>> =>
+  (await get<Record<string, string>>('kv', 'dismissedNotifications')) ?? {};
+export const saveDismissedNotifications = (map: Record<string, string>) =>
+  put('kv', 'dismissedNotifications', map);
+export const loadLeaveRequests = async (): Promise<LeaveRequest[]> =>
+  (await get<LeaveRequest[]>('kv', 'leaveRequests')) ?? [];
+export const saveLeaveRequests = (rows: LeaveRequest[]) => put('kv', 'leaveRequests', rows);
+export const loadHolidays = async (): Promise<Holiday[]> =>
+  (await get<Holiday[]>('kv', 'holidays')) ?? [];
+export const saveHolidays = (rows: Holiday[]) => put('kv', 'holidays', rows);
+export const loadActiveUserId = async (): Promise<string> =>
+  (await get<string>('kv', 'activeUserId')) ?? '';
+export const saveActiveUserId = (id: string) => put('kv', 'activeUserId', id);
 
 /* ---------- leads ---------- */
 const LEAD_CONTACT_FIELDS: Array<keyof Lead> = [

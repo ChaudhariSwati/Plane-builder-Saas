@@ -2,18 +2,20 @@ import { useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
 import CatSearch from '../components/CatSearch';
 import { FieldError } from '../components/FieldError';
-import { inr, uid } from '../lib/format';
-import { availableStock, isLowStock } from '../lib/operations';
+import { downloadInventoryTemplateCsv, readInventoryImportFile, type InventoryImportPreview } from '../lib/excel';
+import { catKey, inr, todayISO, uid } from '../lib/format';
+import { availableStock, isLowStock, stockValueByBrand, suggestReorderQty } from '../lib/operations';
 import {
   focusFirstError,
   validateAmount,
   validateQuantity,
   validateText,
+  validateUploadFile,
 } from '../lib/validation';
 import type { InventoryItem, SearchHit } from '../types';
 
 export default function Inventory() {
-  const { inventory, movements, upsertInventoryItem, removeInventoryItem, adjustInventory, toast } = useApp();
+  const { inventory, dispatches, movements, upsertInventoryItem, removeInventoryItem, adjustInventory, toast } = useApp();
 
   const [search, setSearch] = useState('');
   const [lowOnly, setLowOnly] = useState(false);
@@ -27,9 +29,13 @@ export default function Inventory() {
   const [unitPrice, setUnitPrice] = useState('0');
 
   const [adjustQtyById, setAdjustQtyById] = useState<Record<string, string>>({});
+  const [importPreview, setImportPreview] = useState<InventoryImportPreview | null>(null);
+  const [importError, setImportError] = useState('');
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const today = todayISO();
 
   const errors = useMemo(() => {
     const errs: Record<string, string> = {};
@@ -68,6 +74,48 @@ export default function Inventory() {
     const totalVal = inventory.reduce((s, i) => s + i.stockQty * i.unitPrice, 0);
     return { totalUnits, lowCount, totalVal };
   }, [inventory]);
+
+  const brandValues = useMemo(() => stockValueByBrand(inventory), [inventory]);
+
+  async function onPickImportFile(file: File | undefined) {
+    setImportError('');
+    setImportPreview(null);
+    if (!file) return;
+    const fileRes = validateUploadFile(file, {
+      allowedExtensions: ['.xlsx', '.xls', '.csv'],
+      maxBytes: 5 * 1024 * 1024,
+      label: 'Inventory sheet',
+    });
+    if (!fileRes.ok) {
+      setImportError(fileRes.error!);
+      return toast(fileRes.error!);
+    }
+    try {
+      const existingCats = new Set(inventory.map((i) => catKey(i.cat)));
+      const preview = await readInventoryImportFile(file, existingCats);
+      if (preview.headerError) {
+        setImportError(preview.headerError);
+        return toast(preview.headerError);
+      }
+      setImportPreview(preview);
+    } catch {
+      setImportError('Could not read Excel/CSV file. Please verify the format.');
+      toast('Failed to parse file');
+    } finally {
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  }
+
+  async function confirmImport() {
+    if (!importPreview || !importPreview.validItems.length) return;
+    for (const item of importPreview.validItems) {
+      await upsertInventoryItem(item);
+    }
+    const count = importPreview.validItems.length;
+    setImportPreview(null);
+    setImportError('');
+    toast(`Imported ${count} inventory item${count === 1 ? '' : 's'}`);
+  }
 
   function onPickFromCatalogue(hit: SearchHit, typed: string, qty: number) {
     const chosenCat = (hit.suffix ? hit.row[0] + hit.suffix : typed || hit.row[0]).toUpperCase().replace(/\s+/g, '');
@@ -148,6 +196,75 @@ export default function Inventory() {
       </div>
 
       <section className="card">
+        <h2>Stock Value by Brand</h2>
+        {brandValues.length === 0 ? (
+          <div className="empty">Add inventory items to see valuation breakdown by brand.</div>
+        ) : (
+          <div className="pipeline-bars">
+            {brandValues.map((b) => (
+              <div key={b.brand} className="pipe-row">
+                <div className="pipe-meta">
+                  <span><strong>{b.brand}</strong> <span className="muted small">({b.skuCount} SKU{b.skuCount === 1 ? '' : 's'} · {b.totalUnits} units)</span></span>
+                  <span className="strong nowrap">{inr(b.totalValue)} <span className="muted small">({b.sharePct}%)</span></span>
+                </div>
+                <div className="meter-track">
+                  <div className="meter-fill blue" style={{ width: `${Math.max(2, b.sharePct)}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>Import Inventory (Excel / CSV)</h2>
+        <p className="muted small" style={{ marginTop: -8 }}>
+          Required columns: <strong>Cat No.</strong>, <strong>Name</strong>, <strong>Stock Qty</strong>. Optional: Brand, Unit, Reorder Level, Unit Cost.
+        </p>
+        <div className="actions" style={{ marginTop: 8 }}>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            aria-label="Import inventory Excel or CSV file"
+            style={{ maxWidth: 320, minHeight: 38, padding: '6px 10px' }}
+            onChange={(e) => void onPickImportFile(e.target.files?.[0])}
+          />
+          <button type="button" className="btn small" onClick={downloadInventoryTemplateCsv}>
+            Download Template
+          </button>
+        </div>
+        {importError && <div className="hint err">{importError}</div>}
+        {importPreview && (
+          <div style={{ marginTop: 12, padding: 12, borderRadius: 10, border: '1px solid var(--line)', background: '#f9fafb' }}>
+            <div className="small strong">
+              Preview: {importPreview.validItems.length} valid row{importPreview.validItems.length === 1 ? '' : 's'}
+              {importPreview.issues.length > 0 && ` · ${importPreview.issues.length} issue${importPreview.issues.length === 1 ? '' : 's'} skipped`}
+            </div>
+            {importPreview.issues.length > 0 && (
+              <ul className="small" style={{ color: 'var(--red)', margin: '8px 0', paddingLeft: 18 }}>
+                {importPreview.issues.slice(0, 10).map((iss, idx) => (
+                  <li key={`${iss.rowNo}-${idx}`}>Row {iss.rowNo} ({iss.cat}): {iss.error}</li>
+                ))}
+                {importPreview.issues.length > 10 && <li>…and {importPreview.issues.length - 10} more</li>}
+              </ul>
+            )}
+            <div className="actions" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="btn primary small"
+                disabled={importPreview.validItems.length === 0}
+                onClick={() => void confirmImport()}
+              >
+                Import {importPreview.validItems.length} Valid Item{importPreview.validItems.length === 1 ? '' : 's'}
+              </button>
+              <button type="button" className="btn small" onClick={() => setImportPreview(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="card">
         <h2>Add Stock Item</h2>
         <div style={{ marginBottom: 14 }}>
           <div className="small muted" style={{ marginBottom: 6 }}>Quick-fill from built-in price lists (optional):</div>
@@ -219,6 +336,7 @@ export default function Inventory() {
                   <th className="r">Reserved</th>
                   <th className="r">Available</th>
                   <th className="r">Reorder</th>
+                  <th className="r">Suggested PO</th>
                   <th className="r">Unit Cost</th>
                   <th>Quick Stock +/-</th>
                   <th></th>
@@ -227,6 +345,7 @@ export default function Inventory() {
               <tbody>
                 {filtered.map((item) => {
                   const low = isLowStock(item);
+                  const reorder = suggestReorderQty(item, dispatches, today);
                   return (
                     <tr key={item.id}>
                       <td>
@@ -238,6 +357,16 @@ export default function Inventory() {
                       <td className="r nowrap muted">{item.reservedQty} {item.unit}</td>
                       <td className="r nowrap strong">{availableStock(item)} {item.unit}</td>
                       <td className="r nowrap muted">{item.reorderLevel}</td>
+                      <td className="r nowrap">
+                        {reorder.suggestedQty > 0 ? (
+                          <span className="badge amber">+{reorder.suggestedQty} {item.unit}</span>
+                        ) : (
+                          <span className="small muted">—</span>
+                        )}
+                        {reorder.recentDispatched > 0 && (
+                          <div className="small muted">{reorder.recentDispatched} sent / 30d</div>
+                        )}
+                      </td>
                       <td className="r nowrap">{inr(item.unitPrice)}</td>
                       <td>
                         <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>

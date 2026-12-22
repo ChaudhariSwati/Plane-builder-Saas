@@ -382,6 +382,67 @@ export function validateRequiredColumns(
 }
 
 const HSN_RE = /^[0-9]{4,8}$/;
+const EWAY_BILL_RE = /^\d{12}$/;
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Validates a 24-hour HH:MM time string (00:00 - 23:59). */
+export function validateTimeHHMM(
+  raw: unknown,
+  label = 'Time',
+  opts: { required?: boolean } = {},
+): ValidationResult<string> {
+  const { required = false } = opts;
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned) {
+    return required
+      ? { ok: false, value: '', error: `${label} is required` }
+      : { ok: true, value: '' };
+  }
+  if (!TIME_HHMM_RE.test(cleaned)) {
+    return { ok: false, value: cleaned, error: `${label} must be in HH:MM format (00:00–23:59)` };
+  }
+  return { ok: true, value: cleaned };
+}
+
+/** Validates a YYYY-MM-DD date range where toDate >= fromDate. */
+export function validateDateRange(
+  fromDate: unknown,
+  toDate: unknown,
+  fromLabel = 'Start date',
+  toLabel = 'End date',
+): string | null {
+  const fromRes = validateDate(fromDate, fromLabel, { required: true });
+  if (!fromRes.ok) return fromRes.error!;
+  const toRes = validateDate(toDate, toLabel, {
+    required: true,
+    minDate: fromRes.value,
+    minLabel: fromLabel,
+  });
+  if (!toRes.ok) return toRes.error!;
+  return null;
+}
+
+/** Validates a 12-digit Indian GST E-Way Bill number (strips spaces). */
+export function validateEwayBillNo(
+  raw: unknown,
+  opts: { required?: boolean } = {},
+): ValidationResult<string> {
+  const { required = false } = opts;
+  const cleaned = String(raw ?? '').replace(/\s+/g, '');
+  if (!cleaned) {
+    return required
+      ? { ok: false, value: '', error: 'E-Way Bill number is required' }
+      : { ok: true, value: '' };
+  }
+  if (!EWAY_BILL_RE.test(cleaned)) {
+    return {
+      ok: false,
+      value: cleaned,
+      error: 'E-Way Bill number must be exactly 12 digits',
+    };
+  }
+  return { ok: true, value: cleaned };
+}
 
 export function validateHsn(raw: unknown): ValidationResult<string> {
   const clean = String(raw ?? '').trim();
@@ -396,6 +457,7 @@ export function validateHsn(raw: unknown): ValidationResult<string> {
 export function validateQuoteForAction(q: {
   date: string;
   validUntil?: string;
+  paymentDueDate?: string;
   gstRate: number;
   party: { name: string; mobile: string; address: string; gstin: string };
   items: Array<{
@@ -433,6 +495,15 @@ export function validateQuoteForAction(q: {
       minLabel: 'Quote date',
     });
     if (!validRes.ok) errors.validUntil = validRes.error!;
+  }
+
+  if (q.paymentDueDate?.trim()) {
+    const dueRes = validateDate(q.paymentDueDate, 'Payment due date', {
+      required: false,
+      minDate: dateRes.ok ? q.date : undefined,
+      minLabel: 'Quote date',
+    });
+    if (!dueRes.ok) errors.paymentDueDate = dueRes.error!;
   }
 
   const gstRes = validatePercent(q.gstRate, 'GST %', { required: true });

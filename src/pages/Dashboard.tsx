@@ -8,6 +8,7 @@ import {
   KpiSparkline,
 } from '../components/DashboardCharts';
 import { inr, showDate, todayISO } from '../lib/format';
+import { computeDailyAttendanceStats } from '../lib/hrms';
 import {
   availableStock,
   buildDashboardAnalytics,
@@ -16,7 +17,7 @@ import {
 } from '../lib/operations';
 
 export default function Dashboard() {
-  const { leads, quotes, payments, inventory, complaints, employees, upsertLead, toast } = useApp();
+  const { leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays, upsertLead, toast } = useApp();
   const nav = useNavigate();
   const [today, setToday] = useState(() => todayISO());
 
@@ -48,6 +49,11 @@ export default function Dashboard() {
   const analytics = useMemo(
     () => buildDashboardAnalytics({ leads, quotes, payments, inventory, complaints }, today),
     [leads, quotes, payments, inventory, complaints, today],
+  );
+
+  const attStats = useMemo(
+    () => computeDailyAttendanceStats(employees, today, attendance, leaveRequests, holidays),
+    [employees, today, attendance, leaveRequests, holidays],
   );
 
   const followUpSpark = useMemo(
@@ -137,6 +143,17 @@ export default function Dashboard() {
             <KpiSparkline values={complaintSpark} color={openComplaints.length ? '#dc2626' : '#047857'} />
           </div>
           <div className="kpi-sub">Active service tickets</div>
+        </Link>
+        <Link className="kpi-card is-link" to="/hrms">
+          <small>Team Attendance</small>
+          <div className="kpi-val-row">
+            <strong style={{ color: 'var(--brand)' }}>
+              <AnimatedNumber value={attStats.present + attStats.onSite + attStats.halfDay} /> / {attStats.totalActive}
+            </strong>
+          </div>
+          <div className="kpi-sub">
+            {attStats.onSite} on site · {attStats.onLeave} on leave · {attStats.late} late
+          </div>
         </Link>
       </div>
 
