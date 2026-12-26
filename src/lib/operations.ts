@@ -1,3 +1,4 @@
+import { canAccessRoute, type AppRole } from './auth';
 import { addDaysISO, catKey, inr, round2, showDate, todayISO, uid } from './format';
 import { collectHrmsNotifications, currentTimeHHMM } from './hrms';
 import { quoteTotals } from './pricing';
@@ -594,6 +595,36 @@ export function collectNotifications(
   }
 
   return alerts;
+}
+
+/** Filters notifications to only routes the given role is allowed to access. */
+export function filterNotificationsForRole(
+  notifications: WorkspaceNotification[],
+  role: AppRole | null | undefined,
+): WorkspaceNotification[] {
+  return notifications.filter((n) => canAccessRoute(role, n.to));
+}
+
+const ALL_NOTIFICATION_TABS: ReadonlyArray<{
+  key: WorkspaceNotification['category'];
+  label: string;
+  route: string;
+}> = [
+  { key: 'payment', label: 'Payments', route: '/payments' },
+  { key: 'inventory', label: 'Stock', route: '/inventory' },
+  { key: 'followup', label: 'Follow-ups', route: '/leads' },
+  { key: 'complaint', label: 'SLA', route: '/complaints' },
+  { key: 'attendance', label: 'HRMS', route: '/hrms' },
+];
+
+/** Returns only the notification category tabs accessible to the given role. */
+export function getNotificationTabsForRole(
+  role: AppRole | null | undefined,
+): Array<{ key: 'all' | WorkspaceNotification['category']; label: string }> {
+  return [
+    { key: 'all', label: 'All' },
+    ...ALL_NOTIFICATION_TABS.filter((t) => canAccessRoute(role, t.route)).map(({ key, label }) => ({ key, label })),
+  ];
 }
 
 /** Filters out notifications whose current fingerprint has been dismissed. */

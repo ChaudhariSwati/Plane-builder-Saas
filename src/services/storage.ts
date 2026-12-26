@@ -23,6 +23,49 @@ import type {
   Quote,
 } from '../types';
 import { assertValidLeadContact } from '../lib/leadValidation';
+import { supabase } from '../lib/supabase';
+import {
+  attendanceToRow,
+  complaintToRow,
+  computeNextComplaintNumber,
+  computeNextDispatchNumber,
+  computeNextQuoteNumber,
+  dispatchItemsToRows,
+  dispatchToRow,
+  employeeToRow,
+  holidayToRow,
+  inventoryItemToRow,
+  leadToRow,
+  leaveRequestToRow,
+  movementToRow,
+  paymentToRow,
+  quoteItemsToRows,
+  quoteToRow,
+  rowToAttendance,
+  rowToComplaint,
+  rowToDispatch,
+  rowToEmployee,
+  rowToHoliday,
+  rowToInventoryItem,
+  rowToLead,
+  rowToLeaveRequest,
+  rowToMovement,
+  rowToPayment,
+  rowToQuote,
+  type AttendanceDbRow,
+  type ComplaintDbRow,
+  type DispatchDbRow,
+  type DispatchItemDbRow,
+  type EmployeeDbRow,
+  type HolidayDbRow,
+  type InventoryItemDbRow,
+  type InventoryMovementDbRow,
+  type LeadDbRow,
+  type LeaveRequestDbRow,
+  type PaymentDbRow,
+  type QuoteDbRow,
+  type QuoteItemDbRow,
+} from '../lib/supabaseMappers';
 const DB_NAME = 'quotedesk';
 const DB_VERSION = 3;
 const STORES = [
@@ -111,27 +154,236 @@ export const loadListItems = async (id: string) => (await get<PriceRow[]>('price
 export const saveListItems = (id: string, rows: PriceRow[]) => put('priceItems', id, rows);
 export const deleteListItems = (id: string) => del('priceItems', id);
 
-/* ---------- quotations ---------- */
-export const loadQuotes = () => loadSorted<Quote>('quotes');
-export const saveQuote = (q: Quote) => put('quotes', q.id, q);
-export const deleteQuote = (id: string) => del('quotes', id);
+/* ---------- Supabase context helper (Leads & Quotes) ---------- */
+interface SupabaseUserCtx {
+  companyId: string;
+  userId: string;
+  role: string;
+}
+
+let cachedCtx: SupabaseUserCtx | null = null;
+
+/** Keeps current authenticated user/company context cached for storage calls. */
+export function setStorageAuthContext(ctx: SupabaseUserCtx | null): void {
+  cachedCtx = ctx;
+}
+
+async function requireSupabaseCtx(): Promise<SupabaseUserCtx> {
+  if (!supabase) {
+    throw new Error('Supabase is not configured. Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.');
+  }
+  if (cachedCtx) return cachedCtx;
+
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr || !sessionData.session?.user) {
+    throw new Error('Please sign in to access company leads and quotations.');
+  }
+  const userId = sessionData.session.user.id;
+  const { data: prof, error: profErr } = await supabase
+    .from('profiles')
+    .select('company_id, role, active')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (profErr || !prof || !prof.active) {
+    throw new Error(profErr?.message || 'Active company profile not found.');
+  }
+  cachedCtx = {
+    companyId: String(prof.company_id),
+    userId,
+    role: String(prof.role),
+  };
+  return cachedCtx;
+}
+
+function formatSupabaseError(err: { code?: string; message?: string }, fallback: string): Error {
+  if (err.code === '23505') {
+    return new Error('A record with this number already exists for your company.');
+  }
+  if (err.code === '42501') {
+    return new Error('Permission denied: your role does not allow modifying this record.');
+  }
+  return new Error(err.message || fallback);
+}
+
+/* ---------- quotations (Supabase: quotes + quote_items) ---------- */
+export const loadLocalQuotes = () => loadSorted<Quote>('quotes');
+
+export async function loadQuotes(): Promise<Quote[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data: qRows, error: qErr } = await supabase!
+    .from('quotes')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (qErr) throw formatSupabaseError(qErr, 'Failed to load quotations.');
+
+  const quotesList = (qRows as QuoteDbRow[]) ?? [];
+  if (!quotesList.length) return [];
+
+  const { data: iRows, error: iErr } = await supabase!
+    .from('quote_items')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('position', { ascending: true });
+  if (iErr) throw formatSupabaseError(iErr, 'Failed to load quotation line items.');
+
+  const itemsByQuote = new Map<string, QuoteItemDbRow[]>();
+  for (const row of (iRows as QuoteItemDbRow[]) ?? []) {
+    const arr = itemsByQuote.get(row.quote_id) ?? [];
+    arr.push(row);
+    itemsByQuote.set(row.quote_id, arr);
+  }
+
+  return quotesList.map((qr) => rowToQuote(qr, itemsByQuote.get(qr.id) ?? []));
+}
+
+export async function saveQuote(q: Quote, companyGstin?: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const qRow = quoteToRow(q, ctx.companyId, ctx.userId, companyGstin);
+  const { error: qErr } = await supabase!.from('quotes').upsert(qRow, { onConflict: 'id' });
+  if (qErr) throw formatSupabaseError(qErr, 'Failed to save quotation.');
+
+  const itemRows = quoteItemsToRows(q, ctx.companyId, ctx.userId);
+  const keepIds = itemRows.map((it) => it.id);
+
+  // Remove items deleted from the quotation
+  const { data: existingItems, error: listErr } = await supabase!
+    .from('quote_items')
+    .select('id')
+    .eq('quote_id', q.id)
+    .eq('company_id', ctx.companyId);
+  if (listErr) throw formatSupabaseError(listErr, 'Failed to reconcile quotation items.');
+
+  const toDelete = ((existingItems as Array<{ id: string }>) ?? [])
+    .map((x) => x.id)
+    .filter((id) => !keepIds.includes(id));
+
+  if (toDelete.length) {
+    const { error: delErr } = await supabase!
+      .from('quote_items')
+      .delete()
+      .in('id', toDelete)
+      .eq('company_id', ctx.companyId);
+    if (delErr) throw formatSupabaseError(delErr, 'Failed to remove old quotation items.');
+  }
+
+  if (itemRows.length) {
+    const { error: upErr } = await supabase!.from('quote_items').upsert(itemRows, { onConflict: 'id' });
+    if (upErr) throw formatSupabaseError(upErr, 'Failed to save quotation items.');
+  }
+}
+
+export async function deleteQuote(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!.from('quotes').delete().eq('id', id).eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete quotation.');
+}
+
+export async function nextQuoteNumberFromSupabase(prefix = 'Q-', fallbackNextNo = 1): Promise<string> {
+  const ctx = await requireSupabaseCtx();
+  const rpcRes = await supabase!.rpc('next_quote_number', { p_prefix: prefix });
+  if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.trim()) {
+    return rpcRes.data.trim();
+  }
+  // Fallback if RPC migration has not been applied yet: compute from existing numbers
+  const { data } = await supabase!
+    .from('quotes')
+    .select('number')
+    .eq('company_id', ctx.companyId);
+  const existing = ((data as Array<{ number: string }>) ?? []).map((r) => r.number);
+  return computeNextQuoteNumber(existing, prefix, fallbackNextNo);
+}
 
 /* ---------- small UI state (current draft & dismissed notifications) ---------- */
 export const loadDraft = () => get<Quote>('kv', 'draft');
 export const saveDraft = (q: Quote) => put('kv', 'draft', q);
-export const loadDismissedNotifications = async (): Promise<Record<string, string>> =>
-  (await get<Record<string, string>>('kv', 'dismissedNotifications')) ?? {};
-export const saveDismissedNotifications = (map: Record<string, string>) =>
-  put('kv', 'dismissedNotifications', map);
-export const loadLeaveRequests = async (): Promise<LeaveRequest[]> =>
+const dismissedKey = (userId?: string) => (userId ? `dismissedNotifications:${userId}` : 'dismissedNotifications');
+export const loadDismissedNotifications = async (userId?: string): Promise<Record<string, string>> =>
+  (await get<Record<string, string>>('kv', dismissedKey(userId))) ?? {};
+export const saveDismissedNotifications = (map: Record<string, string>, userId?: string) =>
+  put('kv', dismissedKey(userId), map);
+/* ---------- leave requests & holidays (Supabase) ---------- */
+export const loadLocalLeaveRequests = async (): Promise<LeaveRequest[]> =>
   (await get<LeaveRequest[]>('kv', 'leaveRequests')) ?? [];
-export const saveLeaveRequests = (rows: LeaveRequest[]) => put('kv', 'leaveRequests', rows);
-export const loadHolidays = async (): Promise<Holiday[]> =>
+export const loadLocalHolidays = async (): Promise<Holiday[]> =>
   (await get<Holiday[]>('kv', 'holidays')) ?? [];
-export const saveHolidays = (rows: Holiday[]) => put('kv', 'holidays', rows);
+
+export async function loadLeaveRequests(): Promise<LeaveRequest[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('leave_requests')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load leave requests.');
+  return ((data as LeaveRequestDbRow[]) ?? []).map(rowToLeaveRequest);
+}
+
+export async function saveLeaveRequest(r: LeaveRequest): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = leaveRequestToRow(r, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('leave_requests').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save leave request.');
+}
+
+export async function deleteLeaveRequest(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('leave_requests')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete leave request.');
+}
+
+export async function loadHolidays(): Promise<Holiday[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('holidays')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('date', { ascending: true });
+  if (error) throw formatSupabaseError(error, 'Failed to load holidays.');
+  return ((data as HolidayDbRow[]) ?? []).map(rowToHoliday);
+}
+
+export async function saveHoliday(h: Holiday): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = holidayToRow(h, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('holidays').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save holiday.');
+}
+
+export async function deleteHoliday(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('holidays')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete holiday.');
+}
+
 export const loadActiveUserId = async (): Promise<string> =>
   (await get<string>('kv', 'activeUserId')) ?? '';
 export const saveActiveUserId = (id: string) => put('kv', 'activeUserId', id);
+export const loadLocalMigrationDone = async (): Promise<boolean> =>
+  Boolean(await get<boolean>('kv', 'localLeadsQuotesImported'));
+export const saveLocalMigrationDone = (done: boolean) =>
+  put('kv', 'localLeadsQuotesImported', done);
+export const loadLocalOpsMigrationDone = async (): Promise<boolean> =>
+  Boolean(await get<boolean>('kv', 'localPaymentsDispatchesImported'));
+export const saveLocalOpsMigrationDone = (done: boolean) =>
+  put('kv', 'localPaymentsDispatchesImported', done);
+export const loadLocalInvCompMigrationDone = async (): Promise<boolean> =>
+  Boolean(await get<boolean>('kv', 'localInventoryComplaintsImported'));
+export const saveLocalInvCompMigrationDone = (done: boolean) =>
+  put('kv', 'localInventoryComplaintsImported', done);
+export const loadLocalHrmsMigrationDone = async (): Promise<boolean> =>
+  Boolean(await get<boolean>('kv', 'localHrmsImported'));
+export const saveLocalHrmsMigrationDone = (done: boolean) =>
+  put('kv', 'localHrmsImported', done);
 
 /* ---------- leads ---------- */
 const LEAD_CONTACT_FIELDS: Array<keyof Lead> = [
@@ -158,49 +410,499 @@ export async function validateLeadBeforeSave(lead: Lead, existing?: Lead): Promi
   }
 }
 
-export const loadLeads = () => loadSorted<Lead>('leads');
-export async function saveLead(l: Lead): Promise<void> {
-  const existing = await get<Lead>('leads', l.id);
-  await validateLeadBeforeSave(l, existing);
-  await put('leads', l.id, l);
+export const loadLocalLeads = () => loadSorted<Lead>('leads');
+
+export async function loadLeads(): Promise<Lead[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('leads')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load leads.');
+  return ((data as LeadDbRow[]) ?? []).map(rowToLead);
 }
-export const deleteLead = (id: string) => del('leads', id);
 
-/* ---------- payments ---------- */
-export const loadPayments = () => loadSorted<PaymentRecord>('payments');
-export const savePayment = (p: PaymentRecord) => put('payments', p.id, p);
-export const deletePayment = (id: string) => del('payments', id);
+export async function saveLead(l: Lead): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { data: existingRow } = await supabase!
+    .from('leads')
+    .select('*')
+    .eq('id', l.id)
+    .eq('company_id', ctx.companyId)
+    .maybeSingle();
+  const existing = existingRow ? rowToLead(existingRow as LeadDbRow) : undefined;
+  await validateLeadBeforeSave(l, existing);
+  const row = leadToRow(l, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('leads').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save lead.');
+}
 
-/* ---------- inventory & movements ---------- */
-export async function loadInventory(): Promise<InventoryItem[]> {
+export async function deleteLead(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!.from('leads').delete().eq('id', id).eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete lead.');
+}
+
+/** One-time import of existing local IndexedDB leads and quotes into Supabase. */
+export async function importLocalLeadsAndQuotes(
+  companyGstin?: string,
+): Promise<{ leadsImported: number; quotesImported: number }> {
+  const ctx = await requireSupabaseCtx();
+  const [localLeads, localQuotes] = await Promise.all([loadLocalLeads(), loadLocalQuotes()]);
+
+  let leadsImported = 0;
+  for (const lead of localLeads) {
+    const row = leadToRow(lead, ctx.companyId, ctx.userId);
+    const { error } = await supabase!.from('leads').upsert(row, { onConflict: 'id' });
+    if (error) throw formatSupabaseError(error, `Failed to import lead ${lead.customerName || lead.id}.`);
+    leadsImported += 1;
+  }
+
+  let quotesImported = 0;
+  for (const quote of localQuotes) {
+    await saveQuote(quote, companyGstin);
+    quotesImported += 1;
+  }
+
+  await saveLocalMigrationDone(true);
+  return { leadsImported, quotesImported };
+}
+
+/* ---------- payments (Supabase: payments) ---------- */
+export const loadLocalPayments = () => loadSorted<PaymentRecord>('payments');
+
+export async function loadPayments(): Promise<PaymentRecord[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('payments')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load payments.');
+  return ((data as PaymentDbRow[]) ?? []).map(rowToPayment);
+}
+
+export async function savePayment(p: PaymentRecord): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = paymentToRow(p, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('payments').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save payment.');
+}
+
+export async function deletePayment(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!.from('payments').delete().eq('id', id).eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete payment.');
+}
+
+/* ---------- inventory & movements (Supabase: inventory_items, inventory_movements) ---------- */
+export const loadLocalInventory = async (): Promise<InventoryItem[]> => {
   const rows = await all<InventoryItem>('inventory');
   return rows.sort((a, b) => a.cat.localeCompare(b.cat));
+};
+export const loadLocalMovements = () => loadSorted<InventoryMovement>('movements');
+
+export async function loadInventory(): Promise<InventoryItem[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('inventory_items')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('cat', { ascending: true });
+  if (error) throw formatSupabaseError(error, 'Failed to load inventory.');
+  return ((data as InventoryItemDbRow[]) ?? []).map(rowToInventoryItem);
 }
-export const saveInventoryItem = (item: InventoryItem) => put('inventory', item.id, item);
-export const deleteInventoryItem = (id: string) => del('inventory', id);
 
-export const loadMovements = () => loadSorted<InventoryMovement>('movements');
-export const saveMovement = (m: InventoryMovement) => put('movements', m.id, m);
+export async function saveInventoryItem(item: InventoryItem): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = inventoryItemToRow(item, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('inventory_items').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save inventory item.');
+}
 
-/* ---------- dispatches ---------- */
-export const loadDispatches = () => loadSorted<DispatchRecord>('dispatches');
-export const saveDispatch = (d: DispatchRecord) => put('dispatches', d.id, d);
-export const deleteDispatch = (id: string) => del('dispatches', id);
+export async function deleteInventoryItem(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('inventory_items')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete inventory item.');
+}
 
-/* ---------- complaints ---------- */
-export const loadComplaints = () => loadSorted<Complaint>('complaints');
-export const saveComplaint = (c: Complaint) => put('complaints', c.id, c);
-export const deleteComplaint = (id: string) => del('complaints', id);
+export async function loadMovements(): Promise<InventoryMovement[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('inventory_movements')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false })
+    .limit(500);
+  if (error) throw formatSupabaseError(error, 'Failed to load stock movements.');
+  return ((data as InventoryMovementDbRow[]) ?? []).map(rowToMovement);
+}
 
-/* ---------- employees (HRMS) ---------- */
-export const loadEmployees = () => loadSorted<Employee>('employees');
-export const saveEmployee = (e: Employee) => put('employees', e.id, e);
-export const deleteEmployee = (id: string) => del('employees', id);
+export async function saveMovement(m: InventoryMovement): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = movementToRow(m, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('inventory_movements').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save stock movement.');
+}
 
-/* ---------- attendance register ---------- */
-export const loadAttendance = () => loadSorted<AttendanceRecord>('attendance');
-export const saveAttendance = (a: AttendanceRecord) => put('attendance', a.id, a);
-export const deleteAttendance = (id: string) => del('attendance', id);
+/**
+ * Atomically adjusts stock via the PostgreSQL `adjust_inventory_stock` RPC
+ * (row-locked; prevents negative stock and logs the movement in one transaction).
+ */
+export async function adjustInventoryStockAtomic(params: {
+  itemId: string;
+  delta: number;
+  type: InventoryMovement['type'];
+  referenceId: string;
+  note: string;
+  movementId: string;
+}): Promise<InventoryItem> {
+  await requireSupabaseCtx();
+  const { data, error } = await supabase!.rpc('adjust_inventory_stock', {
+    p_item_id: params.itemId,
+    p_delta: params.delta,
+    p_type: params.type,
+    p_reference_id: params.referenceId,
+    p_note: params.note,
+    p_movement_id: params.movementId,
+  });
+  if (error) throw formatSupabaseError(error, 'Failed to adjust inventory stock.');
+  if (!data) throw new Error('Inventory item not returned after stock adjustment.');
+  return rowToInventoryItem(data as InventoryItemDbRow);
+}
+
+/* ---------- dispatches (Supabase: dispatches + dispatch_items) ---------- */
+export const loadLocalDispatches = () => loadSorted<DispatchRecord>('dispatches');
+
+export async function loadDispatches(): Promise<DispatchRecord[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data: dRows, error: dErr } = await supabase!
+    .from('dispatches')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (dErr) throw formatSupabaseError(dErr, 'Failed to load dispatches.');
+
+  const dispList = (dRows as DispatchDbRow[]) ?? [];
+  if (!dispList.length) return [];
+
+  const { data: iRows, error: iErr } = await supabase!
+    .from('dispatch_items')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('position', { ascending: true });
+  if (iErr) throw formatSupabaseError(iErr, 'Failed to load dispatch items.');
+
+  const itemsByDisp = new Map<string, DispatchItemDbRow[]>();
+  for (const row of (iRows as DispatchItemDbRow[]) ?? []) {
+    const arr = itemsByDisp.get(row.dispatch_id) ?? [];
+    arr.push(row);
+    itemsByDisp.set(row.dispatch_id, arr);
+  }
+
+  return dispList.map((dr) => rowToDispatch(dr, itemsByDisp.get(dr.id) ?? []));
+}
+
+export async function saveDispatch(d: DispatchRecord): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const dRow = dispatchToRow(d, ctx.companyId, ctx.userId);
+  const { error: dErr } = await supabase!.from('dispatches').upsert(dRow, { onConflict: 'id' });
+  if (dErr) throw formatSupabaseError(dErr, 'Failed to save dispatch challan.');
+
+  const itemRows = dispatchItemsToRows(d, ctx.companyId, ctx.userId);
+  const keepIds = itemRows.map((it) => it.id);
+
+  const { data: existingItems, error: listErr } = await supabase!
+    .from('dispatch_items')
+    .select('id')
+    .eq('dispatch_id', d.id)
+    .eq('company_id', ctx.companyId);
+  if (listErr) throw formatSupabaseError(listErr, 'Failed to reconcile dispatch items.');
+
+  const toDelete = ((existingItems as Array<{ id: string }>) ?? [])
+    .map((x) => x.id)
+    .filter((id) => !keepIds.includes(id));
+
+  if (toDelete.length) {
+    const { error: delErr } = await supabase!
+      .from('dispatch_items')
+      .delete()
+      .in('id', toDelete)
+      .eq('company_id', ctx.companyId);
+    if (delErr) throw formatSupabaseError(delErr, 'Failed to remove old dispatch items.');
+  }
+
+  if (itemRows.length) {
+    const { error: upErr } = await supabase!.from('dispatch_items').upsert(itemRows, { onConflict: 'id' });
+    if (upErr) throw formatSupabaseError(upErr, 'Failed to save dispatch items.');
+  }
+}
+
+export async function deleteDispatch(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!.from('dispatches').delete().eq('id', id).eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete dispatch challan.');
+}
+
+export async function nextDispatchNumberFromSupabase(prefix = 'DC-', fallbackNextNo = 1): Promise<string> {
+  const ctx = await requireSupabaseCtx();
+  const rpcRes = await supabase!.rpc('next_dispatch_number', { p_prefix: prefix });
+  if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.trim()) {
+    return rpcRes.data.trim();
+  }
+  const { data } = await supabase!
+    .from('dispatches')
+    .select('challan_no')
+    .eq('company_id', ctx.companyId);
+  const existing = ((data as Array<{ challan_no: string }>) ?? []).map((r) => r.challan_no);
+  return computeNextDispatchNumber(existing, prefix, fallbackNextNo);
+}
+
+/** One-time import of existing local IndexedDB payments and dispatches into Supabase (role-aware). */
+export async function importLocalPaymentsAndDispatches(opts: {
+  includePayments: boolean;
+  includeDispatches: boolean;
+}): Promise<{ paymentsImported: number; dispatchesImported: number }> {
+  await requireSupabaseCtx();
+  let paymentsImported = 0;
+  let dispatchesImported = 0;
+
+  if (opts.includePayments) {
+    const localPayments = await loadLocalPayments();
+    for (const p of localPayments) {
+      await savePayment(p);
+      paymentsImported += 1;
+    }
+  }
+  if (opts.includeDispatches) {
+    const localDispatches = await loadLocalDispatches();
+    for (const d of localDispatches) {
+      await saveDispatch(d);
+      dispatchesImported += 1;
+    }
+  }
+
+  await saveLocalOpsMigrationDone(true);
+  return { paymentsImported, dispatchesImported };
+}
+
+/* ---------- complaints (Supabase: complaints) ---------- */
+export const loadLocalComplaints = () => loadSorted<Complaint>('complaints');
+
+export async function loadComplaints(): Promise<Complaint[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('complaints')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load complaints.');
+  return ((data as ComplaintDbRow[]) ?? []).map(rowToComplaint);
+}
+
+export async function saveComplaint(c: Complaint): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  // Preserve existing assigned_user_id on updates so technician self-updates never drop assignment
+  const { data: existing } = await supabase!
+    .from('complaints')
+    .select('assigned_user_id')
+    .eq('id', c.id)
+    .eq('company_id', ctx.companyId)
+    .maybeSingle();
+  const existingAssigned = (existing as { assigned_user_id?: string | null } | null)?.assigned_user_id ?? null;
+  const row = complaintToRow(c, ctx.companyId, ctx.userId, existingAssigned);
+  const { error } = await supabase!.from('complaints').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save complaint ticket.');
+}
+
+export async function deleteComplaint(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('complaints')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete complaint ticket.');
+}
+
+export async function nextComplaintNumberFromSupabase(prefix = 'CMP-', fallbackNextNo = 1): Promise<string> {
+  const ctx = await requireSupabaseCtx();
+  const rpcRes = await supabase!.rpc('next_complaint_number', { p_prefix: prefix });
+  if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.trim()) {
+    return rpcRes.data.trim();
+  }
+  const { data } = await supabase!
+    .from('complaints')
+    .select('ticket_no')
+    .eq('company_id', ctx.companyId);
+  const existing = ((data as Array<{ ticket_no: string }>) ?? []).map((r) => r.ticket_no);
+  return computeNextComplaintNumber(existing, prefix, fallbackNextNo);
+}
+
+/** One-time import of existing local IndexedDB inventory, movements, and complaints into Supabase. */
+export async function importLocalInventoryAndComplaints(opts: {
+  includeInventory: boolean;
+  includeComplaints: boolean;
+}): Promise<{ inventoryImported: number; movementsImported: number; complaintsImported: number }> {
+  await requireSupabaseCtx();
+  let inventoryImported = 0;
+  let movementsImported = 0;
+  let complaintsImported = 0;
+
+  if (opts.includeInventory) {
+    const [locInv, locMovs] = await Promise.all([loadLocalInventory(), loadLocalMovements()]);
+    for (const item of locInv) {
+      await saveInventoryItem(item);
+      inventoryImported += 1;
+    }
+    const itemIds = new Set(locInv.map((i) => i.id));
+    for (const mov of locMovs) {
+      if (!itemIds.has(mov.itemId)) continue;
+      await saveMovement(mov);
+      movementsImported += 1;
+    }
+  }
+  if (opts.includeComplaints) {
+    const locComps = await loadLocalComplaints();
+    for (const comp of locComps) {
+      await saveComplaint(comp);
+      complaintsImported += 1;
+    }
+  }
+
+  await saveLocalInvCompMigrationDone(true);
+  return { inventoryImported, movementsImported, complaintsImported };
+}
+
+/* ---------- employees (HRMS, Supabase: employees) ---------- */
+export const loadLocalEmployees = () => loadSorted<Employee>('employees');
+
+export async function loadEmployees(): Promise<Employee[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('employees')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load staff directory.');
+  return ((data as EmployeeDbRow[]) ?? []).map(rowToEmployee);
+}
+
+export async function saveEmployee(e: Employee): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  // Preserve existing profile_id if already linked; DB trigger auto-links by email otherwise
+  const { data: existing } = await supabase!
+    .from('employees')
+    .select('profile_id')
+    .eq('id', e.id)
+    .eq('company_id', ctx.companyId)
+    .maybeSingle();
+  const existingProfId = (existing as { profile_id?: string | null } | null)?.profile_id ?? null;
+  const row = employeeToRow(e, ctx.companyId, ctx.userId, existingProfId);
+  const { error } = await supabase!.from('employees').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save employee.');
+}
+
+export async function deleteEmployee(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('employees')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete employee.');
+}
+
+/* ---------- attendance register (Supabase: attendance — one per employee per day) ---------- */
+export const loadLocalAttendance = () => loadSorted<AttendanceRecord>('attendance');
+
+export async function loadAttendance(): Promise<AttendanceRecord[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('attendance')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load attendance records.');
+  return ((data as AttendanceDbRow[]) ?? []).map(rowToAttendance);
+}
+
+export async function saveAttendance(a: AttendanceRecord): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  // Reconcile id with any existing row for the same (company_id, employee_id, date)
+  const { data: existing } = await supabase!
+    .from('attendance')
+    .select('id')
+    .eq('company_id', ctx.companyId)
+    .eq('employee_id', a.employeeId)
+    .eq('date', a.date)
+    .maybeSingle();
+  const finalRecord: AttendanceRecord = existing?.id ? { ...a, id: String(existing.id) } : a;
+  const row = attendanceToRow(finalRecord, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('attendance').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save attendance record.');
+}
+
+export async function deleteAttendance(id: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('attendance')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to delete attendance record.');
+}
+
+/** One-time import of local IndexedDB HRMS data (employees, attendance, leaves, holidays) into Supabase. */
+export async function importLocalHrmsData(): Promise<{
+  employeesImported: number;
+  attendanceImported: number;
+  leavesImported: number;
+  holidaysImported: number;
+}> {
+  await requireSupabaseCtx();
+  const [locEmps, locAtts, locLeaves, locHols] = await Promise.all([
+    loadLocalEmployees(),
+    loadLocalAttendance(),
+    loadLocalLeaveRequests(),
+    loadLocalHolidays(),
+  ]);
+
+  let employeesImported = 0;
+  for (const emp of locEmps) {
+    await saveEmployee(emp);
+    employeesImported += 1;
+  }
+  const empIds = new Set(locEmps.map((e) => e.id));
+
+  let attendanceImported = 0;
+  for (const att of locAtts) {
+    if (!empIds.has(att.employeeId)) continue;
+    await saveAttendance(att);
+    attendanceImported += 1;
+  }
+
+  let leavesImported = 0;
+  for (const lv of locLeaves) {
+    if (!empIds.has(lv.employeeId)) continue;
+    await saveLeaveRequest(lv);
+    leavesImported += 1;
+  }
+
+  let holidaysImported = 0;
+  for (const h of locHols) {
+    await saveHoliday(h);
+    holidaysImported += 1;
+  }
+
+  await saveLocalHrmsMigrationDone(true);
+  return { employeesImported, attendanceImported, leavesImported, holidaysImported };
+}
 
 /* ---------- full IndexedDB backup / restore ---------- */
 export interface BackupEntry {

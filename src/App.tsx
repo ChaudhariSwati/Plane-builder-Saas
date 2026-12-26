@@ -1,26 +1,35 @@
 import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from './AppContext';
+import { useAuth } from './AuthContext';
+import { ROLE_LABELS, canAccessRoute, isAdminRole } from './lib/auth';
 import { todayISO } from './lib/format';
 import {
   collectNotifications,
+  filterNotificationsForRole,
   filterUnreadNotifications,
+  getNotificationTabsForRole,
   searchWorkspace,
   type WorkspaceNotification,
 } from './lib/operations';
 
+const ActivityLog = lazy(() => import('./pages/ActivityLog'));
 const Complaints = lazy(() => import('./pages/Complaints'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Dispatch = lazy(() => import('./pages/Dispatch'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const Hrms = lazy(() => import('./pages/Hrms'));
 const Inventory = lazy(() => import('./pages/Inventory'));
 const Leads = lazy(() => import('./pages/Leads'));
+const Login = lazy(() => import('./pages/Login'));
 const Payments = lazy(() => import('./pages/Payments'));
 const PriceLists = lazy(() => import('./pages/PriceLists'));
 const QuoteEditor = lazy(() => import('./pages/QuoteEditor'));
 const Quotes = lazy(() => import('./pages/Quotes'));
 const Reports = lazy(() => import('./pages/Reports'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 const Settings = lazy(() => import('./pages/Settings'));
+const StaffAccess = lazy(() => import('./pages/StaffAccess'));
 
 class PageErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
@@ -51,9 +60,76 @@ class PageErrorBoundary extends Component<{ resetKey: string; children: ReactNod
   }
 }
 
+function ProtectedWorkspace() {
+  const { loading, session, profile, company, role, profileError, signOut } = useAuth();
+  const location = useLocation();
+  const nav = useNavigate();
+
+  if (loading) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-card center muted">Checking session…</div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    const from = `${location.pathname}${location.search}`;
+    return <Navigate to="/login" state={{ from }} replace />;
+  }
+
+  if (!profile || !role) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-card">
+          <h2>Account not active</h2>
+          <p className="muted small">{profileError || 'No active company profile is linked to this login.'}</p>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={async () => {
+              await signOut();
+              nav('/login', { replace: true });
+            }}
+          >
+            Back to Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return <WorkspaceShell userRoleKey={role} companyName={company?.name} />;
+}
+
 export default function App() {
+  return (
+    <Suspense fallback={<div className="auth-shell"><div className="auth-card center muted">Loading…</div></div>}>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/*" element={<ProtectedWorkspace />} />
+      </Routes>
+    </Suspense>
+  );
+}
+
+function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable<ReturnType<typeof useAuth>['role']>; companyName?: string }) {
+  const { profile: authProfile, signOut } = useAuth();
   const {
     ready,
+    salesLoading,
+    salesError,
+    localImport,
+    importLocalData,
+    localOpsImport,
+    importLocalOpsData,
+    localInvCompImport,
+    importLocalInvCompData,
+    localHrmsImport,
+    importLocalHrmsData,
+    reloadWorkspace,
     index,
     profile,
     leads,
@@ -66,7 +142,6 @@ export default function App() {
     attendance,
     leaveRequests,
     holidays,
-    activeUserId,
     dismissedNotifications,
     dismissNotification,
     dismissAllNotifications,
@@ -101,18 +176,30 @@ export default function App() {
   const today = todayISO();
 
   const searchHits = useMemo(
-    () => searchWorkspace(globalQuery, { leads, quotes, dispatches, complaints, employees }),
-    [globalQuery, leads, quotes, dispatches, complaints, employees],
+    () =>
+      searchWorkspace(globalQuery, { leads, quotes, dispatches, complaints, employees }).filter((h) =>
+        canAccessRoute(userRoleKey, h.to),
+      ),
+    [globalQuery, leads, quotes, dispatches, complaints, employees, userRoleKey],
   );
+
+  const notifTabs = useMemo(() => getNotificationTabsForRole(userRoleKey), [userRoleKey]);
+
+  useEffect(() => {
+    if (!notifTabs.some((t) => t.key === notifFilter)) setNotifFilter('all');
+  }, [notifTabs, notifFilter]);
 
   const notifications = useMemo(
     () =>
-      collectNotifications(
-        { leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays },
-        today,
-        clockTick,
+      filterNotificationsForRole(
+        collectNotifications(
+          { leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays },
+          today,
+          clockTick,
+        ),
+        userRoleKey,
       ),
-    [leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays, today, clockTick],
+    [leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays, today, clockTick, userRoleKey],
   );
 
   const unreadNotifications = useMemo(
@@ -128,16 +215,10 @@ export default function App() {
     [unreadNotifications, notifFilter],
   );
 
-  const activeUser = useMemo(
-    () =>
-      (activeUserId ? employees.find((e) => e.id === activeUserId) : undefined) ??
-      employees.find((e) => e.active && e.role === 'Admin') ??
-      employees.find((e) => e.active),
-    [employees, activeUserId],
-  );
-
-  const userName = activeUser?.name || profile.name || 'Workspace Admin';
-  const userRole = activeUser?.role || 'Admin';
+  const admin = isAdminRole(userRoleKey);
+  const can = (path: string) => canAccessRoute(userRoleKey, path);
+  const userName = authProfile?.full_name || authProfile?.email || profile.name || 'Workspace User';
+  const userRole = ROLE_LABELS[userRoleKey];
   const initials = userName
     .split(/\s+/)
     .slice(0, 2)
@@ -148,6 +229,7 @@ export default function App() {
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) => `sb-link${isActive ? ' active' : ''}`;
   const closeMobile = () => setMobileOpen(false);
+  const routeAllowed = canAccessRoute(userRoleKey, location.pathname);
 
   return (
     <div className="crm-shell">
@@ -158,7 +240,7 @@ export default function App() {
           <span className="logo-dot">P</span>
           <div className="sb-brand-text">
             <strong>Panel Builder</strong>
-            <small>{profile.name || 'QuoteDesk SaaS'}</small>
+            <small>{companyName || profile.name || 'QuoteDesk SaaS'}</small>
           </div>
         </div>
 
@@ -168,62 +250,104 @@ export default function App() {
             <span className="sb-label">Dashboard</span>
           </NavLink>
 
-          <div className="sb-group-title">Sales &amp; Pre-Sales</div>
-          <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
-            <span className="sb-icon">◎</span>
-            <span className="sb-label">Leads</span>
-            {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
-          </NavLink>
-          <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
-            <span className="sb-icon">＋</span>
-            <span className="sb-label">New Quote</span>
-          </NavLink>
-          <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
-            <span className="sb-icon">▤</span>
-            <span className="sb-label">Quotations</span>
-            {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
-          </NavLink>
+          {(can('/leads') || can('/new') || can('/quotes')) && (
+            <>
+              <div className="sb-group-title">Sales &amp; Pre-Sales</div>
+              {can('/leads') && (
+                <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
+                  <span className="sb-icon">◎</span>
+                  <span className="sb-label">Leads</span>
+                  {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
+                </NavLink>
+              )}
+              {can('/new') && (
+                <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
+                  <span className="sb-icon">＋</span>
+                  <span className="sb-label">New Quote</span>
+                </NavLink>
+              )}
+              {can('/quotes') && (
+                <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
+                  <span className="sb-icon">▤</span>
+                  <span className="sb-label">Quotations</span>
+                  {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
+                </NavLink>
+              )}
+            </>
+          )}
 
           <div className="sb-group-title">Projects &amp; Execution</div>
-          <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
-            <span className="sb-icon">₹</span>
-            <span className="sb-label">Payments</span>
-          </NavLink>
-          <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
-            <span className="sb-icon">⛟</span>
-            <span className="sb-label">Dispatch</span>
-            {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
-          </NavLink>
-          <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
-            <span className="sb-icon">◫</span>
-            <span className="sb-label">Inventory</span>
-          </NavLink>
-          <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
-            <span className="sb-icon">⚑</span>
-            <span className="sb-label">Complaints</span>
-            {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
-          </NavLink>
+          {can('/payments') && (
+            <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
+              <span className="sb-icon">₹</span>
+              <span className="sb-label">Payments</span>
+            </NavLink>
+          )}
+          {can('/dispatch') && (
+            <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
+              <span className="sb-icon">⛟</span>
+              <span className="sb-label">Dispatch</span>
+              {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
+            </NavLink>
+          )}
+          {can('/inventory') && (
+            <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
+              <span className="sb-icon">◫</span>
+              <span className="sb-label">Inventory</span>
+            </NavLink>
+          )}
+          {can('/complaints') && (
+            <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
+              <span className="sb-icon">⚑</span>
+              <span className="sb-label">Complaints</span>
+              {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
+            </NavLink>
+          )}
 
-          <div className="sb-group-title">People &amp; Admin</div>
-          <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
-            <span className="sb-icon">👥</span>
-            <span className="sb-label">HRMS</span>
-          </NavLink>
-          <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
-            <span className="sb-icon">📊</span>
-            <span className="sb-label">Reports</span>
-          </NavLink>
-          <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
-            <span className="sb-icon">☰</span>
-            <span className="sb-label">Price Lists</span>
-          </NavLink>
-          <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
-            <span className="sb-icon">⚙</span>
-            <span className="sb-label">Settings</span>
-          </NavLink>
+          {admin && (
+            <>
+              <div className="sb-group-title">People &amp; Admin</div>
+              <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
+                <span className="sb-icon">👥</span>
+                <span className="sb-label">HRMS</span>
+              </NavLink>
+              <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
+                <span className="sb-icon">📊</span>
+                <span className="sb-label">Reports</span>
+              </NavLink>
+              <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
+                <span className="sb-icon">☰</span>
+                <span className="sb-label">Price Lists</span>
+              </NavLink>
+              <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title="Team Access">
+                <span className="sb-icon">🔐</span>
+                <span className="sb-label">Team Access</span>
+              </NavLink>
+              <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title="Activity Log">
+                <span className="sb-icon">🕒</span>
+                <span className="sb-label">Activity Log</span>
+              </NavLink>
+              <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
+                <span className="sb-icon">⚙</span>
+                <span className="sb-label">Settings</span>
+              </NavLink>
+            </>
+          )}
         </nav>
 
-        <div className="sb-footer">
+        <div className="sb-footer" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <button
+            type="button"
+            className="sb-collapse-btn"
+            onClick={async () => {
+              await signOut();
+              nav('/login', { replace: true });
+            }}
+            aria-label="Sign out"
+          >
+            <span className="sb-icon">↪</span>
+            <span className="sb-label">Sign out</span>
+          </button>
           <button
             type="button"
             className="sb-collapse-btn"
@@ -310,23 +434,14 @@ export default function App() {
                     )}
                   </div>
                   <div className="notif-tabs">
-                    {(
-                      [
-                        ['all', 'All'],
-                        ['payment', 'Payments'],
-                        ['inventory', 'Stock'],
-                        ['followup', 'Follow-ups'],
-                        ['complaint', 'SLA'],
-                        ['attendance', 'HRMS'],
-                      ] as const
-                    ).map(([key, label]) => (
+                    {notifTabs.map((t) => (
                       <button
-                        key={key}
+                        key={t.key}
                         type="button"
-                        className={`notif-tab${notifFilter === key ? ' active' : ''}`}
-                        onClick={() => setNotifFilter(key)}
+                        className={`notif-tab${notifFilter === t.key ? ' active' : ''}`}
+                        onClick={() => setNotifFilter(t.key)}
                       >
-                        {label}
+                        {t.label}
                       </button>
                     ))}
                   </div>
@@ -378,8 +493,114 @@ export default function App() {
         </header>
 
         <main className="crm-main">
+          {salesError && (
+            <div className="auth-alert err" role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <span>{salesError}</span>
+              <button type="button" className="btn small" onClick={() => void reloadWorkspace()}>Retry</button>
+            </div>
+          )}
+          {salesLoading && ready && (
+            <div className="auth-alert warn" role="status">
+              Syncing company records from Supabase…
+            </div>
+          )}
+          {(userRoleKey === 'admin' || userRoleKey === 'sales') && !localImport.done && (localImport.leadsCount > 0 || localImport.quotesCount > 0) && (
+            <div className="auth-alert warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span>
+                Found <strong>{localImport.leadsCount}</strong> local lead{localImport.leadsCount === 1 ? '' : 's'} and{' '}
+                <strong>{localImport.quotesCount}</strong> local quotation{localImport.quotesCount === 1 ? '' : 's'} in this browser.
+              </span>
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={localImport.importing}
+                onClick={() => void importLocalData()}
+              >
+                {localImport.importing ? 'Importing…' : 'Import local data'}
+              </button>
+            </div>
+          )}
+          {(userRoleKey === 'admin' || userRoleKey === 'sales' || userRoleKey === 'store') &&
+            !localOpsImport.done &&
+            ((userRoleKey !== 'store' && localOpsImport.paymentsCount > 0) ||
+              (userRoleKey !== 'sales' && localOpsImport.dispatchesCount > 0)) && (
+            <div className="auth-alert warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span>
+                Found{' '}
+                {userRoleKey !== 'store' && (
+                  <><strong>{localOpsImport.paymentsCount}</strong> local payment{localOpsImport.paymentsCount === 1 ? '' : 's'}</>
+                )}
+                {userRoleKey === 'admin' && ' and '}
+                {userRoleKey !== 'sales' && (
+                  <><strong>{localOpsImport.dispatchesCount}</strong> local dispatch{localOpsImport.dispatchesCount === 1 ? '' : 'es'}</>
+                )}{' '}
+                in this browser.
+              </span>
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={localOpsImport.importing}
+                onClick={() => void importLocalOpsData()}
+              >
+                {localOpsImport.importing ? 'Importing…' : 'Import local payments & dispatches'}
+              </button>
+            </div>
+          )}
+          {(userRoleKey === 'admin' || userRoleKey === 'store' || userRoleKey === 'sales') &&
+            !localInvCompImport.done &&
+            (((userRoleKey === 'admin' || userRoleKey === 'store') && localInvCompImport.inventoryCount > 0) ||
+              localInvCompImport.complaintsCount > 0) && (
+            <div className="auth-alert warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span>
+                Found{' '}
+                {(userRoleKey === 'admin' || userRoleKey === 'store') && (
+                  <><strong>{localInvCompImport.inventoryCount}</strong> local inventory item{localInvCompImport.inventoryCount === 1 ? '' : 's'}</>
+                )}
+                {(userRoleKey === 'admin' || userRoleKey === 'store') && localInvCompImport.complaintsCount > 0 && ' and '}
+                {localInvCompImport.complaintsCount > 0 && (
+                  <><strong>{localInvCompImport.complaintsCount}</strong> local complaint{localInvCompImport.complaintsCount === 1 ? '' : 's'}</>
+                )}{' '}
+                in this browser.
+              </span>
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={localInvCompImport.importing}
+                onClick={() => void importLocalInvCompData()}
+              >
+                {localInvCompImport.importing ? 'Importing…' : 'Import local inventory & complaints'}
+              </button>
+            </div>
+          )}
+          {admin &&
+            !localHrmsImport.done &&
+            (localHrmsImport.employeesCount + localHrmsImport.attendanceCount + localHrmsImport.leavesCount + localHrmsImport.holidaysCount > 0) && (
+            <div className="auth-alert warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span>
+                Found local HRMS data ({localHrmsImport.employeesCount} staff, {localHrmsImport.attendanceCount} attendance, {localHrmsImport.leavesCount} leaves, {localHrmsImport.holidaysCount} holidays) in this browser.
+              </span>
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={localHrmsImport.importing}
+                onClick={() => void importLocalHrmsData()}
+              >
+                {localHrmsImport.importing ? 'Importing…' : 'Import local HRMS data'}
+              </button>
+            </div>
+          )}
           {!ready ? (
             <div className="card center muted">Loading workspace &amp; price lists…</div>
+          ) : !routeAllowed ? (
+            <div className="card center">
+              <h2>Access Restricted</h2>
+              <p className="muted small">
+                Your role (<strong>{userRole}</strong>) does not have permission to view this page.
+              </p>
+              <button type="button" className="btn primary small" onClick={() => nav('/dashboard')}>
+                Back to Dashboard
+              </button>
+            </div>
           ) : (
             <PageErrorBoundary resetKey={location.pathname}>
               <Suspense fallback={<div className="card center muted">Loading page…</div>}>
@@ -397,6 +618,8 @@ export default function App() {
                   <Route path="/hrms" element={<Hrms />} />
                   <Route path="/reports" element={<Reports />} />
                   <Route path="/price-lists" element={<PriceLists />} />
+                  <Route path="/team" element={<StaffAccess />} />
+                  <Route path="/activity-log" element={<ActivityLog />} />
                   <Route path="/settings" element={<Settings />} />
                   <Route path="*" element={<Navigate to="/dashboard" replace />} />
                 </Routes>

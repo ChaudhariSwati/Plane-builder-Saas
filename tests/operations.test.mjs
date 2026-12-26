@@ -15,6 +15,7 @@ import {
   collectNotifications,
   collectSavedParties,
   createQuoteRevision,
+  filterNotificationsForRole,
   filterSavedParties,
   filterUnreadNotifications,
   findDuplicatePaymentReferences,
@@ -22,6 +23,7 @@ import {
   getComplaintSlaStatus,
   getEwayBillStatus,
   getLatestRevisionQuotes,
+  getNotificationTabsForRole,
   getQuotePaymentDueDate,
   getQuoteRevisionChain,
   getRepeatComplaintCount,
@@ -645,4 +647,66 @@ test('complaints SLA countdown, warranty check, repeat flag, and customer update
   assert.ok(updateMsg.includes('CMP-0001'));
   assert.ok(updateMsg.includes('Checking relay'));
   assert.ok(updateMsg.includes('Amit'));
+});
+
+test('notification centre includes all 5 alert types and respects role access', () => {
+  const overdueQuote = { ...sampleQuote, id: 'q-od', paymentDueDate: '2026-12-01' };
+  const lowItem = {
+    id: 'inv-low', cat: 'MCB-16', name: 'MCB', brand: 'ABB', unit: 'Nos',
+    stockQty: 1, reservedQty: 0, reorderLevel: 5, unitPrice: 200, updatedAt: '',
+  };
+  const slaComp = {
+    id: 'cmp-sla', ticketNo: 'CMP-9', customerName: 'Beta', mobile: '9876543210',
+    siteAddress: '', category: 'Fault', priority: 'Critical', description: 'Down',
+    status: 'Open', sparesUsed: [], resolutionNotes: '',
+    createdAt: '2026-12-22T00:00:00Z', updatedAt: '2026-12-22T00:00:00Z',
+  };
+  const lateEmp = {
+    id: 'emp-1', name: 'Raj', mobile: '9876543210', email: '', role: 'Technician',
+    department: 'Service', attendanceStatus: 'Available', active: true,
+    joinedDate: '2025-01-01', createdAt: '2025-01-01T00:00:00Z',
+    shift: { startTime: '09:00', endTime: '18:00', weeklyOff: 0, graceMinutes: 10, lateLimitPerMonth: 3 },
+  };
+  // Use local timestamp string (no trailing Z) so local shift check is timezone-independent
+  const localNowISO = new Date(2026, 11, 22, 10, 0, 0).toISOString();
+  const all = collectNotifications(
+    {
+      leads: [{ ...sampleLead, nextFollowUpDate: '2026-12-21' }],
+      quotes: [overdueQuote],
+      payments: [],
+      inventory: [lowItem],
+      complaints: [slaComp],
+      employees: [lateEmp],
+      attendance: [],
+    },
+    '2026-12-22',
+    localNowISO,
+  );
+  assert.deepEqual(
+    new Set(all.map((n) => n.category)),
+    new Set(['payment', 'inventory', 'followup', 'complaint', 'attendance']),
+  );
+
+  // Role filtering & tabs
+  assert.equal(filterNotificationsForRole(all, 'admin').length, all.length);
+  assert.deepEqual(
+    new Set(filterNotificationsForRole(all, 'sales').map((n) => n.category)),
+    new Set(['payment', 'followup']),
+  );
+  assert.deepEqual(
+    new Set(filterNotificationsForRole(all, 'store').map((n) => n.category)),
+    new Set(['inventory']),
+  );
+  assert.deepEqual(
+    new Set(filterNotificationsForRole(all, 'technician').map((n) => n.category)),
+    new Set(['complaint']),
+  );
+
+  assert.deepEqual(
+    getNotificationTabsForRole('admin').map((t) => t.key),
+    ['all', 'payment', 'inventory', 'followup', 'complaint', 'attendance'],
+  );
+  assert.deepEqual(getNotificationTabsForRole('sales').map((t) => t.key), ['all', 'payment', 'followup']);
+  assert.deepEqual(getNotificationTabsForRole('store').map((t) => t.key), ['all', 'inventory']);
+  assert.deepEqual(getNotificationTabsForRole('technician').map((t) => t.key), ['all', 'complaint']);
 });
