@@ -13,11 +13,14 @@ import {
   availableStock,
   buildDashboardAnalytics,
   buildDashboardData,
+  getCompanySetupStatus,
   markFollowUpDone,
 } from '../lib/operations';
+import { useOptionalAuth } from '../AuthContext';
 
 export default function Dashboard() {
-  const { leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays, upsertLead, toast } = useApp();
+  const auth = useOptionalAuth();
+  const { profile, leads, quotes, payments, inventory, complaints, employees, attendance, leaveRequests, holidays, upsertLead, toast } = useApp();
   const nav = useNavigate();
   const [today, setToday] = useState(() => todayISO());
 
@@ -55,6 +58,8 @@ export default function Dashboard() {
     () => computeDailyAttendanceStats(employees, today, attendance, leaveRequests, holidays),
     [employees, today, attendance, leaveRequests, holidays],
   );
+  const setupStatus = useMemo(() => getCompanySetupStatus(profile), [profile]);
+  const isAdmin = auth?.role === 'admin' || !auth?.role;
 
   const followUpSpark = useMemo(
     () => analytics.dailyTrend.map((d) => d.followUps),
@@ -100,6 +105,31 @@ export default function Dashboard() {
           <Link className="btn" to="/new">+ New Quote</Link>
         </div>
       </div>
+
+      {!setupStatus.complete && (
+        <section className="card" style={{ borderColor: '#fde68a', background: '#fffbeb', marginBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <h2 style={{ margin: '0 0 4px' }}>Company Setup Checklist</h2>
+              <p className="small muted" style={{ margin: 0 }}>
+                PDF, Excel, and WhatsApp exports are locked until these company details are completed.
+              </p>
+            </div>
+            {isAdmin ? (
+              <Link className="btn small primary" to="/settings">Complete in Settings</Link>
+            ) : (
+              <span className="badge amber">Ask an Admin to complete Settings</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+            {setupStatus.items.map((item) => (
+              <span key={item.key} className={`badge ${item.done ? 'green' : 'amber'}`}>
+                {item.done ? '✓' : '○'} {item.label}
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="kpi-grid">
         <Link className="kpi-card is-link" to="/leads">

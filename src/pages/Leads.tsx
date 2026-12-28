@@ -3,7 +3,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import { FieldError } from '../components/FieldError';
 import { PhoneField, SearchableSelect } from '../components/LeadContactFields';
+import { PaginationBar } from '../components/PaginationBar';
 import { showDate, todayISO, uid } from '../lib/format';
+import { paginateRows } from '../lib/pagination';
 import {
   digitsOnly,
   formatLeadValidationErrors,
@@ -85,6 +87,9 @@ export default function Leads() {
   const [view, setView] = useState<'list' | 'new'>('list');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string>(() => params.get('id') ?? '');
   const [form, setForm] = useState(emptyLeadForm);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -142,6 +147,9 @@ export default function Leads() {
     const q = search.trim().toLowerCase();
     return leads.filter((l) => {
       if (statusFilter !== 'ALL' && l.status !== statusFilter) return false;
+      const createdDate = l.createdAt.slice(0, 10);
+      if (fromDate && createdDate < fromDate) return false;
+      if (toDate && createdDate > toDate) return false;
       if (!q) return true;
       return [l.customerName, l.mobile, l.alternateMobile, l.city, l.email, empName(l.assignedEmployeeId)]
         .join(' ')
@@ -149,7 +157,9 @@ export default function Leads() {
         .includes(q);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leads, search, statusFilter, employees]);
+  }, [leads, search, statusFilter, fromDate, toDate, employees]);
+
+  const paged = useMemo(() => paginateRows(filtered, page, 25), [filtered, page]);
 
   const selected = useMemo(
     () => leads.find((l) => l.id === selectedId) ?? filtered[0] ?? null,
@@ -780,21 +790,33 @@ export default function Leads() {
         <div className="card">
           <div className="inline-form" style={{ marginBottom: 12 }}>
             <div className="field">
-              <input placeholder="Search by name, mobile, city or assignee..." value={search} onChange={(e) => setSearch(e.target.value)} />
+              <input placeholder="Search by name, mobile, city or assignee..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
             </div>
             <div className="field" style={{ maxWidth: 190 }}>
-              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
                 <option value="ALL">All statuses ({leads.length})</option>
                 {Object.keys(STATUS_BADGE).map((st) => (
                   <option key={st} value={st}>{st}</option>
                 ))}
               </select>
             </div>
+            <div className="field" style={{ maxWidth: 150 }}>
+              <input type="date" aria-label="From date" value={fromDate} onChange={(e) => { setFromDate(e.target.value); setPage(1); }} />
+            </div>
+            <div className="field" style={{ maxWidth: 150 }}>
+              <input type="date" aria-label="To date" value={toDate} onChange={(e) => { setToDate(e.target.value); setPage(1); }} />
+            </div>
+            {(fromDate || toDate) && (
+              <button type="button" className="btn small ghost" onClick={() => { setFromDate(''); setToDate(''); setPage(1); }}>
+                Clear dates
+              </button>
+            )}
           </div>
 
           {filtered.length === 0 ? (
-            <div className="empty">No leads yet. Click <strong>+ New lead</strong> to add your first inquiry.</div>
+            <div className="empty">{leads.length === 0 ? <>No leads yet. Click <strong>+ New lead</strong> to add your first inquiry.</> : 'No leads match your filters.'}</div>
           ) : (
+            <>
             <div className="table-wrap">
               <table className="items">
                 <thead>
@@ -806,7 +828,7 @@ export default function Leads() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((lead) => {
+                  {paged.items.map((lead) => {
                     const urgency = followUpUrgency(lead, today);
                     const isSel = selected?.id === lead.id;
                     return (
@@ -832,6 +854,8 @@ export default function Leads() {
                 </tbody>
               </table>
             </div>
+            <PaginationBar meta={paged.meta} onPageChange={setPage} />
+            </>
           )}
         </div>
 

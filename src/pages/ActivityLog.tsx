@@ -1,35 +1,44 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../AuthContext';
+import { PaginationBar } from '../components/PaginationBar';
 import type { ActivityLogEntry } from '../lib/auth';
-import { supabase } from '../lib/supabase';
+import { computePageMeta } from '../lib/pagination';
+import { loadActivityLogsPage } from '../services/storage';
+
+const PAGE_SIZE = 50;
 
 export default function ActivityLog() {
   const { profile } = useAuth();
   const [logs, setLogs] = useState<ActivityLogEntry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [category, setCategory] = useState<'all' | 'auth' | 'quote' | 'lead' | 'payment' | 'dispatch' | 'inventory' | 'complaint' | 'hrms' | 'staff'>('all');
   const [query, setQuery] = useState('');
 
   const loadLogs = useCallback(async () => {
-    if (!supabase || !profile) return;
+    if (!profile) return;
     setLoading(true);
     setErr('');
     try {
-      const { data, error } = await supabase
-        .from('activity_logs')
-        .select('id, company_id, user_id, user_email, user_name, action, entity_type, entity_id, details, created_at')
-        .eq('company_id', profile.company_id)
-        .order('created_at', { ascending: false })
-        .limit(200);
-      if (error) throw error;
-      setLogs((data as ActivityLogEntry[]) ?? []);
+      const res = await loadActivityLogsPage<ActivityLogEntry>({
+        page,
+        pageSize: PAGE_SIZE,
+        category,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+      });
+      setLogs(res.rows);
+      setTotal(res.total);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not load activity log.');
     } finally {
       setLoading(false);
     }
-  }, [profile]);
+  }, [profile, page, category, fromDate, toDate]);
 
   useEffect(() => {
     void loadLogs();
@@ -37,9 +46,8 @@ export default function ActivityLog() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    if (!q) return logs;
     return logs.filter((entry) => {
-      if (category !== 'all' && !entry.action.startsWith(`${category}.`)) return false;
-      if (!q) return true;
       const hay = [
         entry.user_name,
         entry.user_email,
@@ -52,7 +60,9 @@ export default function ActivityLog() {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [logs, category, query]);
+  }, [logs, query]);
+
+  const meta = useMemo(() => computePageMeta(total, page, PAGE_SIZE), [total, page]);
 
   return (
     <div>
@@ -73,13 +83,19 @@ export default function ActivityLog() {
         <div className="inline-form" style={{ marginBottom: 12 }}>
           <div className="field">
             <input
-              placeholder="Search user, action, quote no., email..."
+              placeholder="Search current page (user, action, target)..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
           <div className="field" style={{ maxWidth: 180 }}>
-            <select value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
+            <select
+              value={category}
+              onChange={(e) => {
+                setCategory(e.target.value as typeof category);
+                setPage(1);
+              }}
+            >
               <option value="all">All events</option>
               <option value="auth">Logins &amp; Auth</option>
               <option value="lead">Leads</option>
@@ -91,6 +107,28 @@ export default function ActivityLog() {
               <option value="hrms">HRMS &amp; Attendance</option>
               <option value="staff">Team &amp; Roles</option>
             </select>
+          </div>
+          <div className="field" style={{ maxWidth: 155 }}>
+            <input
+              type="date"
+              aria-label="From date"
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+          <div className="field" style={{ maxWidth: 155 }}>
+            <input
+              type="date"
+              aria-label="To date"
+              value={toDate}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setPage(1);
+              }}
+            />
           </div>
         </div>
 
@@ -142,6 +180,7 @@ export default function ActivityLog() {
             </table>
           </div>
         )}
+        <PaginationBar meta={meta} disabled={loading} onPageChange={setPage} />
       </section>
     </div>
   );

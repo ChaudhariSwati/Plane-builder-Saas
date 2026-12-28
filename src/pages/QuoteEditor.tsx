@@ -12,6 +12,7 @@ import {
   collectSavedParties,
   createQuoteRevision,
   filterSavedParties,
+  getCompanySetupStatus,
   getQuoteRevisionChain,
   isQuoteReadOnly,
 } from '../lib/operations';
@@ -26,7 +27,7 @@ import {
   validateQuoteForAction,
   validateText,
 } from '../lib/validation';
-import { loadDraft, saveDraft } from '../services/storage';
+import { clearDraft, loadDraft, saveDraft } from '../services/storage';
 import type { Party, Quote, QuoteItem, QuoteStatus, QuoteTaxType, SearchHit } from '../types';
 
 const QUOTE_STATUSES: QuoteStatus[] = ['Draft', 'Sent', 'Revised', 'Approved', 'Rejected'];
@@ -78,12 +79,30 @@ export default function QuoteEditor() {
   const [cTouched, setCTouched] = useState<Record<string, boolean>>({});
   const [cSubmitted, setCSubmitted] = useState(false);
 
+  // Autosave, restore, and offline retry state
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'draft' | 'offline'>('idle');
+  const [restoreDraft, setRestoreDraft] = useState<Quote | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const draftKey = id || undefined;
+
   // Load: an existing quotation, a Lead-linked quote, or the unsaved draft for "New Quote".
   useEffect(() => {
+    dirtyRef.current = false;
+    setRestoreDraft(null);
     if (id) {
       if (q && q.id === id) return;
       const found = quotes.find((x) => x.id === id);
-      setQ(found ? structuredClone(found) : null);
+      if (found) {
+        setQ(structuredClone(found));
+        loadDraft(id).then((d) => {
+          if (d && d.id === id && d.updatedAt > found.updatedAt) {
+            setRestoreDraft(d);
+          }
+        });
+      } else {
+        loadDraft(id).then((d) => setQ(d ?? null));
+      }
     } else if (leadIdParam) {
       if (q && q.leadId === leadIdParam) return;
       const lead = leads.find((l) => l.id === leadIdParam);
@@ -100,17 +119,60 @@ export default function QuoteEditor() {
       }
     } else {
       if (q) return;
-      loadDraft().then((d) =>
-        setQ(d && !quotes.some((x) => x.id === d.id) ? d : blankQuote(profile.defaultGst, profile.terms)),
-      );
+      loadDraft().then((d) => {
+        if (d && !quotes.some((x) => x.id === d.id)) {
+          setQ(d);
+          setSaveState('draft');
+        } else {
+          setQ(blankQuote(profile.defaultGst, profile.terms));
+        }
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, leadIdParam, quotes, leads]);
 
-  // Keep the draft safe while typing (only for standalone unsaved drafts).
+  // Autosave drafts to IndexedDB (both new quotes and edits to existing quotes)
   useEffect(() => {
-    if (q && !isSaved && !leadIdParam) saveDraft(q);
-  }, [q, isSaved, leadIdParam]);
+    if (!q || leadIdParam) return;
+    if (isSaved && !dirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      const stamped: Quote = { ...q, updatedAt: new Date().toISOString() };
+      saveDraft(stamped, draftKey)
+        .then(() => setSaveState((s) => (s === 'offline' ? 'offline' : 'draft')))
+        .catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [q, isSaved, leadIdParam, draftKey]);
+
+  // Mark dirty whenever user mutates q after load
+  const origSetRef = useRef<string>('');
+  useEffect(() => {
+    if (!q) return;
+    const snap = JSON.stringify({ p: q.party, i: q.items, g: q.gstRate, t: q.terms, n: q.notes, d: q.date, v: q.validUntil, pd: q.paymentDueDate, s: q.status });
+    if (!origSetRef.current) {
+      origSetRef.current = snap;
+      return;
+    }
+    if (snap !== origSetRef.current) {
+      dirtyRef.current = true;
+      origSetRef.current = snap;
+    }
+  }, [q]);
+
+  // Clean retry timer on unmount and retry automatically when coming back online
+  useEffect(() => {
+    const onOnline = () => {
+      if (saveState === 'offline' && q) {
+        void save().catch(() => {});
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveState, q]);
 
   const quoteErrors = useMemo(() => (q ? validateQuoteForAction(q) : {}), [q]);
   const showErr = (k: string) => (submitted || touched[k] ? quoteErrors[k] : undefined);
@@ -260,46 +322,84 @@ export default function QuoteEditor() {
     toast('Custom item added');
   }
 
-  async function save(): Promise<Quote> {
-    const number = q!.number || (await takeQuoteNumber());
-    const cleanMobile = q!.party.mobile.trim() ? normalizeIndianMobile(q!.party.mobile) : '';
-    const saved: Quote = {
-      ...q!,
-      number,
-      party: {
-        name: q!.party.name.trim(),
-        mobile: cleanMobile,
-        address: q!.party.address.trim(),
-        gstin: q!.party.gstin.trim().toUpperCase(),
-      },
-      taxType: t.taxType,
-      terms: q!.terms,
-      status: q!.status ?? 'Draft',
-      updatedAt: new Date().toISOString(),
-    };
-    await upsertQuote(saved);
-    if (saved.leadId) {
-      const lead = leads.find((l) => l.id === saved.leadId);
-      if (lead) {
-        const nextLeadStatus = saved.status === 'Approved' ? 'Won' : saved.status === 'Rejected' ? 'Lost' : 'Quoted';
-        if (lead.status !== nextLeadStatus) {
-          await upsertLead({ ...lead, status: nextLeadStatus, updatedAt: new Date().toISOString() });
+  async function save(retryAttempt = 0): Promise<Quote> {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setSaveState('saving');
+    try {
+      const number = q!.number || (await takeQuoteNumber());
+      const cleanMobile = q!.party.mobile.trim() ? normalizeIndianMobile(q!.party.mobile) : '';
+      const saved: Quote = {
+        ...q!,
+        number,
+        party: {
+          name: q!.party.name.trim(),
+          mobile: cleanMobile,
+          address: q!.party.address.trim(),
+          gstin: q!.party.gstin.trim().toUpperCase(),
+        },
+        taxType: t.taxType,
+        terms: q!.terms,
+        status: q!.status ?? 'Draft',
+        updatedAt: new Date().toISOString(),
+      };
+      await upsertQuote(saved);
+      if (saved.leadId) {
+        const lead = leads.find((l) => l.id === saved.leadId);
+        if (lead) {
+          const nextLeadStatus = saved.status === 'Approved' ? 'Won' : saved.status === 'Rejected' ? 'Lost' : 'Quoted';
+          if (lead.status !== nextLeadStatus) {
+            await upsertLead({ ...lead, status: nextLeadStatus, updatedAt: new Date().toISOString() });
+          }
         }
       }
+      dirtyRef.current = false;
+      setRestoreDraft(null);
+      setQ(saved);
+      setSaveState('saved');
+      await clearDraft(draftKey);
+      if (!isSaved) {
+        nav('/quotes/' + saved.id, { replace: true });
+      }
+      return saved;
+    } catch (err) {
+      const offline =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        (err instanceof Error && /fetch|network|offline|timeout/i.test(err.message));
+      if (offline) {
+        setSaveState('offline');
+        await saveDraft({ ...q!, updatedAt: new Date().toISOString() }, draftKey).catch(() => {});
+        const delayMs = Math.min(30_000, 5_000 * Math.pow(2, retryAttempt));
+        retryTimerRef.current = window.setTimeout(() => {
+          void save(retryAttempt + 1).catch(() => {});
+        }, delayMs);
+      } else {
+        setSaveState('draft');
+      }
+      throw err;
     }
-    setQ(saved);
-    if (!isSaved) {
-      if (!leadIdParam) saveDraft(blankQuote(profile.defaultGst, profile.terms));
-      nav('/quotes/' + saved.id, { replace: true });
+  }
+
+  function ensureCompanySetupForExport(): boolean {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) {
+      toast(setup.blockMessage);
+      return false;
     }
-    return saved;
+    return true;
   }
 
   async function onPdf() {
+    if (!ensureCompanySetupForExport()) return;
     if (!ensureValidQuote()) return;
-    if (!profile.name) toast('Tip: add your company name in Settings');
-    const target = readOnly ? q! : await save();
-    setPreviewQuote(target);
+    try {
+      const target = readOnly ? q! : await save();
+      setPreviewQuote(target);
+    } catch {
+      /* offline retry / error toast handled in save() and AppContext */
+    }
   }
 
   async function onCreateRevision() {
@@ -314,13 +414,19 @@ export default function QuoteEditor() {
   }
 
   async function onExcel() {
+    if (!ensureCompanySetupForExport()) return;
     if (!ensureValidQuote()) return;
-    const target = readOnly ? q! : await save();
-    const { exportQuoteExcel } = await import('../lib/excel');
-    exportQuoteExcel(target, profile.gstin);
+    try {
+      const target = readOnly ? q! : await save();
+      const { exportQuoteExcel } = await import('../lib/excel');
+      exportQuoteExcel(target, profile.gstin);
+    } catch {
+      /* offline retry / error toast handled in save() and AppContext */
+    }
   }
 
   async function onWhatsApp() {
+    if (!ensureCompanySetupForExport()) return;
     if (!ensureValidQuote()) return;
     let sr = 0;
     const lines = q!.items.map((it) => {
@@ -370,6 +476,22 @@ export default function QuoteEditor() {
               : isSaved
                 ? `Last saved ${new Date(q.updatedAt).toLocaleString('en-IN')}`
                 : 'Fill party details, add items, download PDF.'}
+            {' '}
+            {saveState === 'saving' && <span className="badge blue">Saving…</span>}
+            {saveState === 'saved' && <span className="badge green">Saved</span>}
+            {saveState === 'draft' && <span className="badge gray">Draft autosaved locally</span>}
+            {saveState === 'offline' && (
+              <span className="badge amber" role="status">
+                Offline, retrying…{' '}
+                <button
+                  type="button"
+                  style={{ border: 0, background: 'transparent', color: 'inherit', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+                  onClick={() => void save().catch(() => {})}
+                >
+                  Retry
+                </button>
+              </span>
+            )}
           </p>
         </div>
         {isSaved && (
@@ -381,6 +503,37 @@ export default function QuoteEditor() {
           </div>
         )}
       </div>
+
+      {restoreDraft && (
+        <div className="auth-alert warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span>An unsaved local draft from {new Date(restoreDraft.updatedAt).toLocaleString('en-IN')} was found for this quote.</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => {
+                setQ(restoreDraft);
+                setRestoreDraft(null);
+                dirtyRef.current = true;
+                setSaveState('draft');
+                toast('Draft restored');
+              }}
+            >
+              Restore draft
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => {
+                setRestoreDraft(null);
+                void clearDraft(draftKey);
+              }}
+            >
+              Discard
+            </button>
+          </div>
+        </div>
+      )}
 
       {(revChain.length > 1 || readOnly) && (
         <div className={`rev-strip${readOnly ? ' readonly' : ''}`}>
@@ -894,7 +1047,20 @@ export default function QuoteEditor() {
         <div className="actions">
           <button className="btn primary big" onClick={onPdf}>Preview &amp; Download PDF</button>
           {!readOnly && (
-            <button className="btn" onClick={async () => { if (!ensureValidQuote()) return; await save(); toast('Quotation saved'); }}>Save</button>
+            <button
+              className="btn"
+              onClick={async () => {
+                if (!ensureValidQuote()) return;
+                try {
+                  await save();
+                  toast('Quotation saved');
+                } catch {
+                  /* offline retry / error toast handled in save() and AppContext */
+                }
+              }}
+            >
+              Save
+            </button>
           )}
           {isSaved && (
             <button className="btn" onClick={onCreateRevision}>Create revision</button>

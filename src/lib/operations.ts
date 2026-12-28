@@ -2,9 +2,10 @@ import { canAccessRoute, type AppRole } from './auth';
 import { addDaysISO, catKey, inr, round2, showDate, todayISO, uid } from './format';
 import { collectHrmsNotifications, currentTimeHHMM } from './hrms';
 import { quoteTotals } from './pricing';
-import { validateEwayBillNo } from './validation';
+import { validateEwayBillNo, validateGstin } from './validation';
 import type {
   AttendanceRecord,
+  CompanyProfile,
   Complaint,
   ComplaintPriority,
   DispatchLine,
@@ -492,6 +493,50 @@ export interface WorkspaceNotification {
   detail: string;
   to: string;
   fingerprint: string;
+}
+
+export interface CompanySetupItem {
+  key: 'name' | 'gstin' | 'bankDetails';
+  label: string;
+  done: boolean;
+  error?: string;
+}
+
+export interface CompanySetupStatus {
+  complete: boolean;
+  items: CompanySetupItem[];
+  missingLabels: string[];
+  blockMessage: string;
+}
+
+/** Checks whether required company details (name, valid GSTIN, bank details) are set for exports. */
+export function getCompanySetupStatus(
+  profile: Pick<CompanyProfile, 'name' | 'gstin' | 'bankDetails'>,
+): CompanySetupStatus {
+  const nameDone = Boolean((profile.name ?? '').trim());
+  const gstinCheck = validateGstin(profile.gstin, { required: true });
+  const bankDone = Boolean((profile.bankDetails ?? '').trim());
+
+  const items: CompanySetupItem[] = [
+    { key: 'name', label: 'Company Name', done: nameDone, error: nameDone ? undefined : 'Required' },
+    {
+      key: 'gstin',
+      label: 'Valid GSTIN',
+      done: gstinCheck.ok,
+      error: gstinCheck.ok ? undefined : gstinCheck.error || 'Required',
+    },
+    { key: 'bankDetails', label: 'Bank Details', done: bankDone, error: bankDone ? undefined : 'Required' },
+  ];
+  const missingLabels = items.filter((i) => !i.done).map((i) => i.label);
+  const complete = missingLabels.length === 0;
+  return {
+    complete,
+    items,
+    missingLabels,
+    blockMessage: complete
+      ? ''
+      : `Complete Company Profile in Settings before exporting (missing: ${missingLabels.join(', ')}).`,
+  };
 }
 
 /** Collects actionable operational notifications across all CRM modules. */

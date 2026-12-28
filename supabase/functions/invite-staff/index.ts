@@ -1,20 +1,69 @@
 // Supabase Edge Function: invite-staff
-// Deploy with: supabase functions deploy invite-staff
-// Requires server-side env vars (automatically injected by Supabase):
-//   SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
+// Deploy with:
+//   supabase secrets set ALLOWED_ORIGINS="https://plane-builder-saas.vercel.app,http://localhost:5173"
+//   supabase functions deploy invite-staff
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const ALLOWED_ROLES = new Set(['admin', 'sales', 'store', 'technician']);
+const RATE_LIMIT_MAX_INVITES = 10;
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+function parseAllowedOrigins(): Set<string> {
+  const raw = Deno.env.get('ALLOWED_ORIGINS') ?? '';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
+  );
+}
+
+function buildCorsHeaders(origin: string | null, allowed: Set<string>): Record<string, string> {
+  const base: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+  if (origin && allowed.has(origin.replace(/\/+$/, ''))) {
+    base['Access-Control-Allow-Origin'] = origin;
+  }
+  return base;
+}
+
+function isRedirectAllowed(redirectTo: string | undefined, allowed: Set<string>): boolean {
+  if (!redirectTo) return true;
+  try {
+    const parsed = new URL(redirectTo);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return allowed.has(parsed.origin.replace(/\/+$/, ''));
+  } catch {
+    return false;
+  }
+}
 
 Deno.serve(async (req) => {
+  const allowedOrigins = parseAllowedOrigins();
+  const origin = req.headers.get('Origin');
+  const corsHeaders = buildCorsHeaders(origin, allowedOrigins);
+
+  // Require a configured origin allowlist and reject untrusted browser origins
+  if (origin && (!allowedOrigins.size || !allowedOrigins.has(origin.replace(/\/+$/, '')))) {
+    return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
+      status: 403,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
+  }
+
+  if (req.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   try {
@@ -60,7 +109,9 @@ Deno.serve(async (req) => {
     const email = String(body.email ?? '').trim().toLowerCase();
     const fullName = String(body.fullName ?? '').trim().slice(0, 120);
     const role = String(body.role ?? 'sales').trim();
-    const redirectTo = typeof body.redirectTo === 'string' ? body.redirectTo : undefined;
+    const redirectTo = typeof body.redirectTo === 'string' && body.redirectTo.trim()
+      ? body.redirectTo.trim()
+      : undefined;
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       return new Response(JSON.stringify({ error: 'Enter a valid email address' }), {
@@ -74,8 +125,36 @@ Deno.serve(async (req) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    if (!isRedirectAllowed(redirectTo, allowedOrigins)) {
+      return new Response(JSON.stringify({ error: 'Redirect URL origin is not allowed' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
+
+    // Per-admin rate limit backed by activity_logs (survives cold starts & isolates)
+    const windowStartISO = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
+    const { count: recentCount, error: rlErr } = await adminClient
+      .from('activity_logs')
+      .select('id', { count: 'exact', head: true })
+      .eq('company_id', callerProfile.company_id)
+      .eq('user_id', callerProfile.id)
+      .eq('action', 'staff.invited')
+      .gte('created_at', windowStartISO);
+
+    if (!rlErr && (recentCount ?? 0) >= RATE_LIMIT_MAX_INVITES) {
+      return new Response(
+        JSON.stringify({
+          error: `Rate limit exceeded: max ${RATE_LIMIT_MAX_INVITES} invites per 10 minutes. Try again later.`,
+        }),
+        {
+          status: 429,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Retry-After': '600' },
+        },
+      );
+    }
 
     // Upsert invitation record first so the DB trigger picks up company_id and role
     const { data: inviteRow, error: invErr } = await adminClient

@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import { PdfPreviewModal } from '../components/PdfPreviewModal';
+import { PaginationBar } from '../components/PaginationBar';
 import { inr, showDate, todayISO, uid } from '../lib/format';
-import { isQuoteReadOnly, quotePaymentSummary } from '../lib/operations';
+import { getCompanySetupStatus, isQuoteReadOnly, quotePaymentSummary } from '../lib/operations';
+import { paginateRows } from '../lib/pagination';
 import { quoteTotals } from '../lib/pricing';
 import { validateQuoteForAction } from '../lib/validation';
 import type { Quote } from '../types';
@@ -19,15 +21,26 @@ const STATUS_BADGE: Record<string, string> = {
 export default function Quotes() {
   const { quotes, payments, profile, removeQuote, upsertQuote, takeQuoteNumber, toast } = useApp();
   const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(1);
   const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
   const nav = useNavigate();
 
   const list = useMemo(() => {
     const s = search.trim().toLowerCase();
-    return s
-      ? quotes.filter((q) => [q.number, q.party.name, q.party.mobile, q.status ?? '', ...q.items.map((i) => i.cat)].join(' ').toLowerCase().includes(s))
-      : quotes;
-  }, [quotes, search]);
+    return quotes.filter((q) => {
+      if (fromDate && q.date < fromDate) return false;
+      if (toDate && q.date > toDate) return false;
+      if (!s) return true;
+      return [q.number, q.party.name, q.party.mobile, q.status ?? '', ...q.items.map((i) => i.cat)]
+        .join(' ')
+        .toLowerCase()
+        .includes(s);
+    });
+  }, [quotes, search, fromDate, toDate]);
+
+  const paged = useMemo(() => paginateRows(list, page, 25), [list, page]);
 
   async function duplicate(id: string) {
     const src = quotes.find((q) => q.id === id);
@@ -63,17 +76,51 @@ export default function Quotes() {
         <Link className="btn primary" to="/new">+ New quote</Link>
       </div>
       <div className="card">
-        <input className="search-box" placeholder="Search by party, quote no., mobile, status or cat no." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="inline-form" style={{ marginBottom: 12 }}>
+          <div className="field">
+            <input
+              placeholder="Search by party, quote no., mobile, status or cat no."
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+            />
+          </div>
+          <div className="field" style={{ maxWidth: 155 }}>
+            <input
+              type="date"
+              aria-label="From date"
+              value={fromDate}
+              onChange={(e) => { setFromDate(e.target.value); setPage(1); }}
+            />
+          </div>
+          <div className="field" style={{ maxWidth: 155 }}>
+            <input
+              type="date"
+              aria-label="To date"
+              value={toDate}
+              onChange={(e) => { setToDate(e.target.value); setPage(1); }}
+            />
+          </div>
+          {(fromDate || toDate) && (
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => { setFromDate(''); setToDate(''); setPage(1); }}
+            >
+              Clear dates
+            </button>
+          )}
+        </div>
         {list.length === 0 ? (
-          <div className="empty">{quotes.length ? 'No quotation matches your search.' : 'No quotations yet. Make your first one from New Quote.'}</div>
+          <div className="empty">{quotes.length ? 'No quotation matches your filters.' : 'No quotations yet. Make your first one from New Quote.'}</div>
         ) : (
+          <>
           <div className="table-wrap">
             <table className="items">
               <thead>
                 <tr><th>Quote no.</th><th>Date</th><th>Party</th><th>Status</th><th>Payment</th><th className="r">Items</th><th className="r">Grand total</th><th></th></tr>
               </thead>
               <tbody>
-                {list.map((q) => {
+                {paged.items.map((q) => {
                   const st = q.status ?? 'Draft';
                   const pay = quotePaymentSummary(q, payments, quotes);
                   const superseded = isQuoteReadOnly(q, quotes);
@@ -96,6 +143,8 @@ export default function Quotes() {
                       <td className="r nowrap strong">{inr(quoteTotals(q).grand)}</td>
                       <td className="row-actions">
                         <button className="btn small" onClick={() => {
+                          const setup = getCompanySetupStatus(profile);
+                          if (!setup.complete) return toast(setup.blockMessage);
                           const errs = validateQuoteForAction(q);
                           const firstErr = Object.values(errs)[0];
                           if (firstErr) {
@@ -114,6 +163,8 @@ export default function Quotes() {
               </tbody>
             </table>
           </div>
+          <PaginationBar meta={paged.meta} onPageChange={setPage} />
+          </>
         )}
       </div>
       {previewQuote && (

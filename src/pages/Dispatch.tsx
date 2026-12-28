@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../AppContext';
 import { FieldError } from '../components/FieldError';
+import { PaginationBar } from '../components/PaginationBar';
 import { inr, num, showDate, todayISO, uid } from '../lib/format';
 import {
   checkDispatchStockShortages,
   DISPATCH_STATUS_FLOW,
+  getCompanySetupStatus,
   getEwayBillStatus,
   nextDispatchStatus,
   quoteDispatchProgress,
   quotePaymentSummary,
   remainingQuoteItemsToDispatch,
 } from '../lib/operations';
+import { paginateRows } from '../lib/pagination';
 import {
   focusFirstError,
   normalizeIndianMobile,
@@ -66,6 +69,9 @@ export default function Dispatch() {
   const [manualQtyErr, setManualQtyErr] = useState<string | undefined>();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(1);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -98,6 +104,19 @@ export default function Dispatch() {
   const ewayStatus = useMemo(
     () => getEwayBillStatus(ewayBillNo, ewayBillDate, nowMs),
     [ewayBillNo, ewayBillDate, nowMs],
+  );
+  const filteredDispatches = useMemo(
+    () =>
+      dispatches.filter((d) => {
+        if (fromDate && d.dispatchDate < fromDate) return false;
+        if (toDate && d.dispatchDate > toDate) return false;
+        return true;
+      }),
+    [dispatches, fromDate, toDate],
+  );
+  const pagedDispatches = useMemo(
+    () => paginateRows(filteredDispatches, page, 25),
+    [filteredDispatches, page],
   );
   const statusOptions = useMemo<DispatchStatus[]>(() => {
     const base = [...DISPATCH_STATUS_FLOW];
@@ -221,6 +240,8 @@ export default function Dispatch() {
   }
 
   async function downloadChallan(d: DispatchRecord) {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     const linked = quotes.find((q) => q.id === d.quoteId);
     const ewb = getEwayBillStatus(d.ewayBillNo, d.ewayBillDate, nowMs);
     const { downloadDispatchChallanPdf } = await import('../lib/pdf');
@@ -564,10 +585,40 @@ export default function Dispatch() {
       </section>
 
       <section className="card">
-        <h2>Dispatch Register ({dispatches.length})</h2>
-        {dispatches.length === 0 ? (
-          <div className="empty">No dispatches recorded yet.</div>
+        <h2>Dispatch Register ({filteredDispatches.length === dispatches.length ? dispatches.length : `${filteredDispatches.length} of ${dispatches.length}`})</h2>
+        <div className="inline-form" style={{ marginBottom: 12 }}>
+          <div className="field" style={{ maxWidth: 165 }}>
+            <label className="small muted">From date</label>
+            <input
+              type="date"
+              aria-label="Dispatch from date"
+              value={fromDate}
+              onChange={(e) => { setFromDate(e.target.value); setPage(1); }}
+            />
+          </div>
+          <div className="field" style={{ maxWidth: 165 }}>
+            <label className="small muted">To date</label>
+            <input
+              type="date"
+              aria-label="Dispatch to date"
+              value={toDate}
+              onChange={(e) => { setToDate(e.target.value); setPage(1); }}
+            />
+          </div>
+          {(fromDate || toDate) && (
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => { setFromDate(''); setToDate(''); setPage(1); }}
+            >
+              Clear dates
+            </button>
+          )}
+        </div>
+        {filteredDispatches.length === 0 ? (
+          <div className="empty">{dispatches.length === 0 ? 'No dispatches recorded yet.' : 'No dispatches match the selected date range.'}</div>
         ) : (
+          <>
           <div className="table-wrap">
             <table className="items">
               <thead>
@@ -582,7 +633,7 @@ export default function Dispatch() {
                 </tr>
               </thead>
               <tbody>
-                {dispatches.map((d) => {
+                {pagedDispatches.items.map((d) => {
                   const ewb = getEwayBillStatus(d.ewayBillNo, d.ewayBillDate, nowMs);
                   const nextSt = nextDispatchStatus(d.status);
                   const shortages = checkDispatchStockShortages(d.items, inventory, {
@@ -639,6 +690,8 @@ export default function Dispatch() {
               </tbody>
             </table>
           </div>
+          <PaginationBar meta={pagedDispatches.meta} onPageChange={setPage} />
+          </>
         )}
       </section>
     </div>

@@ -19,7 +19,7 @@ import {
 } from '../lib/analytics';
 import { exportReportExcel } from '../lib/excel';
 import { addDaysISO, inr, showDate, todayISO } from '../lib/format';
-import { buildWhatsAppPaymentReminder, type AgingBucketKey } from '../lib/operations';
+import { buildWhatsAppPaymentReminder, getCompanySetupStatus, type AgingBucketKey } from '../lib/operations';
 
 type SortField = 'customer' | 'dueDate' | 'overdueDays' | 'orderTotal' | 'totalPaid' | 'balanceDue';
 
@@ -126,17 +126,23 @@ export default function Reports() {
   }
 
   async function onExportPdf() {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     const { downloadReportPdf } = await import('../lib/pdf');
     downloadReportPdf(dashboard, profile);
     toast('Report PDF downloaded');
   }
 
   function onExportExcel() {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     exportReportExcel(dashboard);
     toast('Report Excel downloaded');
   }
 
   async function onCopyWeeklySummary() {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     const text = buildWeeklySummaryWhatsApp(dashboard, profile.name);
     try {
       await navigator.clipboard.writeText(text);
@@ -147,6 +153,8 @@ export default function Reports() {
   }
 
   async function sendReminder(row: (typeof visibleBalances)[number]) {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     const text = buildWhatsAppPaymentReminder(
       row.quote,
       row.summary,

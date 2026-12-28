@@ -295,9 +295,188 @@ export async function nextQuoteNumberFromSupabase(prefix = 'Q-', fallbackNextNo 
   return computeNextQuoteNumber(existing, prefix, fallbackNextNo);
 }
 
-/* ---------- small UI state (current draft & dismissed notifications) ---------- */
-export const loadDraft = () => get<Quote>('kv', 'draft');
-export const saveDraft = (q: Quote) => put('kv', 'draft', q);
+/* ---------- small UI state (current drafts & dismissed notifications) ---------- */
+const draftStorageKey = (quoteId?: string) => (quoteId ? `draft:${quoteId}` : 'draft');
+export const loadDraft = (quoteId?: string) => get<Quote>('kv', draftStorageKey(quoteId));
+export const saveDraft = (q: Quote, quoteId?: string) => put('kv', draftStorageKey(quoteId), q);
+export const clearDraft = (quoteId?: string) => del('kv', draftStorageKey(quoteId));
+
+/* ---------- paginated / date-range Supabase loaders ---------- */
+export interface PageQueryOptions {
+  page?: number; // 1-based
+  pageSize?: number;
+  fromDate?: string; // YYYY-MM-DD
+  toDate?: string; // YYYY-MM-DD
+}
+
+export interface PagedResult<T> {
+  rows: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+function pageRange(opts: PageQueryOptions) {
+  const page = Math.max(1, Math.floor(opts.page ?? 1));
+  const pageSize = Math.min(200, Math.max(1, Math.floor(opts.pageSize ?? 50)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+  return { page, pageSize, from, to };
+}
+
+export async function loadLeadsPage(opts: PageQueryOptions = {}): Promise<PagedResult<Lead>> {
+  const ctx = await requireSupabaseCtx();
+  const { page, pageSize, from, to } = pageRange(opts);
+  let q = supabase!
+    .from('leads')
+    .select('*', { count: 'exact' })
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (opts.fromDate) q = q.gte('created_at', `${opts.fromDate}T00:00:00Z`);
+  if (opts.toDate) q = q.lte('created_at', `${opts.toDate}T23:59:59Z`);
+  const { data, error, count } = await q.range(from, to);
+  if (error) throw formatSupabaseError(error, 'Failed to load leads.');
+  const total = count ?? (data?.length ?? 0);
+  return {
+    rows: ((data as LeadDbRow[]) ?? []).map(rowToLead),
+    total,
+    page,
+    pageSize,
+    hasMore: to + 1 < total,
+  };
+}
+
+export async function loadQuotesPage(opts: PageQueryOptions = {}): Promise<PagedResult<Quote>> {
+  const ctx = await requireSupabaseCtx();
+  const { page, pageSize, from, to } = pageRange(opts);
+  let q = supabase!
+    .from('quotes')
+    .select('*', { count: 'exact' })
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (opts.fromDate) q = q.gte('date', opts.fromDate);
+  if (opts.toDate) q = q.lte('date', opts.toDate);
+  const { data: qRows, error: qErr, count } = await q.range(from, to);
+  if (qErr) throw formatSupabaseError(qErr, 'Failed to load quotations.');
+
+  const list = (qRows as QuoteDbRow[]) ?? [];
+  const total = count ?? list.length;
+  if (!list.length) return { rows: [], total, page, pageSize, hasMore: false };
+
+  const quoteIds = list.map((r) => r.id);
+  const { data: iRows, error: iErr } = await supabase!
+    .from('quote_items')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .in('quote_id', quoteIds)
+    .order('position', { ascending: true });
+  if (iErr) throw formatSupabaseError(iErr, 'Failed to load quotation line items.');
+
+  const byQuote = new Map<string, QuoteItemDbRow[]>();
+  for (const row of (iRows as QuoteItemDbRow[]) ?? []) {
+    const arr = byQuote.get(row.quote_id) ?? [];
+    arr.push(row);
+    byQuote.set(row.quote_id, arr);
+  }
+  return {
+    rows: list.map((qr) => rowToQuote(qr, byQuote.get(qr.id) ?? [])),
+    total,
+    page,
+    pageSize,
+    hasMore: to + 1 < total,
+  };
+}
+
+export async function loadPaymentsPage(opts: PageQueryOptions = {}): Promise<PagedResult<PaymentRecord>> {
+  const ctx = await requireSupabaseCtx();
+  const { page, pageSize, from, to } = pageRange(opts);
+  let q = supabase!
+    .from('payments')
+    .select('*', { count: 'exact' })
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (opts.fromDate) q = q.gte('date', opts.fromDate);
+  if (opts.toDate) q = q.lte('date', opts.toDate);
+  const { data, error, count } = await q.range(from, to);
+  if (error) throw formatSupabaseError(error, 'Failed to load payments.');
+  const total = count ?? (data?.length ?? 0);
+  return {
+    rows: ((data as PaymentDbRow[]) ?? []).map(rowToPayment),
+    total,
+    page,
+    pageSize,
+    hasMore: to + 1 < total,
+  };
+}
+
+export async function loadDispatchesPage(opts: PageQueryOptions = {}): Promise<PagedResult<DispatchRecord>> {
+  const ctx = await requireSupabaseCtx();
+  const { page, pageSize, from, to } = pageRange(opts);
+  let q = supabase!
+    .from('dispatches')
+    .select('*', { count: 'exact' })
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (opts.fromDate) q = q.gte('dispatch_date', opts.fromDate);
+  if (opts.toDate) q = q.lte('dispatch_date', opts.toDate);
+  const { data: dRows, error: dErr, count } = await q.range(from, to);
+  if (dErr) throw formatSupabaseError(dErr, 'Failed to load dispatches.');
+
+  const list = (dRows as DispatchDbRow[]) ?? [];
+  const total = count ?? list.length;
+  if (!list.length) return { rows: [], total, page, pageSize, hasMore: false };
+
+  const dispIds = list.map((r) => r.id);
+  const { data: iRows, error: iErr } = await supabase!
+    .from('dispatch_items')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .in('dispatch_id', dispIds)
+    .order('position', { ascending: true });
+  if (iErr) throw formatSupabaseError(iErr, 'Failed to load dispatch items.');
+
+  const byDisp = new Map<string, DispatchItemDbRow[]>();
+  for (const row of (iRows as DispatchItemDbRow[]) ?? []) {
+    const arr = byDisp.get(row.dispatch_id) ?? [];
+    arr.push(row);
+    byDisp.set(row.dispatch_id, arr);
+  }
+  return {
+    rows: list.map((dr) => rowToDispatch(dr, byDisp.get(dr.id) ?? [])),
+    total,
+    page,
+    pageSize,
+    hasMore: to + 1 < total,
+  };
+}
+
+export async function loadActivityLogsPage<T = Record<string, unknown>>(
+  opts: PageQueryOptions & { category?: string } = {},
+): Promise<PagedResult<T>> {
+  const ctx = await requireSupabaseCtx();
+  const { page, pageSize, from, to } = pageRange(opts);
+  let q = supabase!
+    .from('activity_logs')
+    .select('id, company_id, user_id, user_email, user_name, action, entity_type, entity_id, details, created_at', {
+      count: 'exact',
+    })
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (opts.category && opts.category !== 'all') q = q.like('action', `${opts.category}.%`);
+  if (opts.fromDate) q = q.gte('created_at', `${opts.fromDate}T00:00:00Z`);
+  if (opts.toDate) q = q.lte('created_at', `${opts.toDate}T23:59:59Z`);
+  const { data, error, count } = await q.range(from, to);
+  if (error) throw formatSupabaseError(error, 'Failed to load activity log.');
+  const total = count ?? (data?.length ?? 0);
+  return {
+    rows: (data as T[]) ?? [],
+    total,
+    page,
+    pageSize,
+    hasMore: to + 1 < total,
+  };
+}
 const dismissedKey = (userId?: string) => (userId ? `dismissedNotifications:${userId}` : 'dismissedNotifications');
 export const loadDismissedNotifications = async (userId?: string): Promise<Record<string, string>> =>
   (await get<Record<string, string>>('kv', dismissedKey(userId))) ?? {};

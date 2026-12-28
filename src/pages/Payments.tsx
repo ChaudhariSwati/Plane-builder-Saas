@@ -2,18 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import { FieldError } from '../components/FieldError';
+import { PaginationBar } from '../components/PaginationBar';
 import { inr, showDate, todayISO, uid } from '../lib/format';
 import {
   buildPaymentAgingBuckets,
   buildWhatsAppPaymentReminder,
   findDuplicatePaymentReferences,
   getAgingBucket,
+  getCompanySetupStatus,
   getLatestRevisionQuotes,
   getQuotePaymentDueDate,
   quoteOverdueDays,
   quotePaymentSummary,
   type AgingBucketKey,
 } from '../lib/operations';
+import { paginateRows } from '../lib/pagination';
 import {
   focusFirstError,
   validateDate,
@@ -39,6 +42,10 @@ export default function Payments() {
   const [receivedBy, setReceivedBy] = useState('');
   const [notes, setNotes] = useState('');
   const [bucketFilter, setBucketFilter] = useState<'all' | AgingBucketKey>('all');
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [txFromDate, setTxFromDate] = useState('');
+  const [txToDate, setTxToDate] = useState('');
+  const [txPage, setTxPage] = useState(1);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -69,6 +76,20 @@ export default function Payments() {
           ),
     [ledger, bucketFilter],
   );
+
+  const pagedLedger = useMemo(() => paginateRows(filteredLedger, ledgerPage, 25), [filteredLedger, ledgerPage]);
+
+  const filteredPayments = useMemo(
+    () =>
+      payments.filter((p) => {
+        if (txFromDate && p.date < txFromDate) return false;
+        if (txToDate && p.date > txToDate) return false;
+        return true;
+      }),
+    [payments, txFromDate, txToDate],
+  );
+
+  const pagedPayments = useMemo(() => paginateRows(filteredPayments, txPage, 25), [filteredPayments, txPage]);
 
   const selectedRow = useMemo(
     () => ledger.find((r) => r.quote.id === quoteId),
@@ -126,6 +147,8 @@ export default function Payments() {
   }
 
   async function copyReminder(row: (typeof ledger)[number]) {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     const text = buildWhatsAppPaymentReminder(
       row.quote,
       row.summary,
@@ -142,6 +165,8 @@ export default function Payments() {
   }
 
   async function downloadReceipt(p: PaymentRecord) {
+    const setup = getCompanySetupStatus(profile);
+    if (!setup.complete) return toast(setup.blockMessage);
     const linked = quotes.find((q) => q.id === p.quoteId);
     const summary = linked ? quotePaymentSummary(linked, payments, quotes) : undefined;
     const receivedByName = employees.find((e) => e.id === p.receivedByEmployeeId)?.name;
@@ -215,7 +240,7 @@ export default function Payments() {
         <h2>
           Receivable Aging Buckets
           {bucketFilter !== 'all' && (
-            <button type="button" className="btn small ghost" onClick={() => setBucketFilter('all')}>
+            <button type="button" className="btn small ghost" onClick={() => { setBucketFilter('all'); setLedgerPage(1); }}>
               Clear filter
             </button>
           )}
@@ -238,7 +263,10 @@ export default function Payments() {
                 borderColor: bucketFilter === key ? 'var(--brand)' : undefined,
                 background: bucketFilter === key ? 'var(--brand-soft)' : undefined,
               }}
-              onClick={() => setBucketFilter((cur) => (cur === key ? 'all' : key))}
+              onClick={() => {
+                setBucketFilter((cur) => (cur === key ? 'all' : key));
+                setLedgerPage(1);
+              }}
             >
               <small>{label}</small>
               <strong style={{ color: stat.amount > 0 ? color : 'var(--ink)' }}>{inr(stat.amount)}</strong>
@@ -367,6 +395,7 @@ export default function Payments() {
         {filteredLedger.length === 0 ? (
           <div className="empty">{ledger.length === 0 ? 'No quotations yet.' : 'No quotes match this aging bucket.'}</div>
         ) : (
+          <>
           <div className="table-wrap">
             <table className="items">
               <thead>
@@ -382,7 +411,7 @@ export default function Payments() {
                 </tr>
               </thead>
               <tbody>
-                {filteredLedger.map((row) => {
+                {pagedLedger.items.map((row) => {
                   const { quote: q, summary, dueDate, overdueDays } = row;
                   return (
                     <tr key={q.id}>
@@ -432,14 +461,46 @@ export default function Payments() {
               </tbody>
             </table>
           </div>
+          <PaginationBar meta={pagedLedger.meta} onPageChange={setLedgerPage} />
+          </>
         )}
       </section>
 
       <section className="card">
-        <h2>Payment Transactions ({payments.length})</h2>
-        {payments.length === 0 ? (
-          <div className="empty">No payments recorded yet.</div>
+        <h2>Payment Transactions ({filteredPayments.length === payments.length ? payments.length : `${filteredPayments.length} of ${payments.length}`})</h2>
+        <div className="inline-form" style={{ marginBottom: 12 }}>
+          <div className="field" style={{ maxWidth: 165 }}>
+            <label className="small muted">From date</label>
+            <input
+              type="date"
+              aria-label="Transactions from date"
+              value={txFromDate}
+              onChange={(e) => { setTxFromDate(e.target.value); setTxPage(1); }}
+            />
+          </div>
+          <div className="field" style={{ maxWidth: 165 }}>
+            <label className="small muted">To date</label>
+            <input
+              type="date"
+              aria-label="Transactions to date"
+              value={txToDate}
+              onChange={(e) => { setTxToDate(e.target.value); setTxPage(1); }}
+            />
+          </div>
+          {(txFromDate || txToDate) && (
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => { setTxFromDate(''); setTxToDate(''); setTxPage(1); }}
+            >
+              Clear dates
+            </button>
+          )}
+        </div>
+        {filteredPayments.length === 0 ? (
+          <div className="empty">{payments.length === 0 ? 'No payments recorded yet.' : 'No payments match the selected date range.'}</div>
         ) : (
+          <>
           <div className="table-wrap">
             <table className="items">
               <thead>
@@ -453,7 +514,7 @@ export default function Payments() {
                 </tr>
               </thead>
               <tbody>
-                {payments.map((p) => {
+                {pagedPayments.items.map((p) => {
                   const linkedQuote = quotes.find((q) => q.id === p.quoteId);
                   return (
                     <tr key={p.id}>
@@ -483,6 +544,8 @@ export default function Payments() {
               </tbody>
             </table>
           </div>
+          <PaginationBar meta={pagedPayments.meta} onPageChange={setTxPage} />
+          </>
         )}
       </section>
     </div>
