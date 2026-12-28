@@ -4,6 +4,7 @@ import { useApp } from '../AppContext';
 import CatSearch from '../components/CatSearch';
 import { FieldError } from '../components/FieldError';
 import { PdfPreviewModal } from '../components/PdfPreviewModal';
+import { ShareQuoteModal } from '../components/ShareQuoteModal';
 import ProductFinder from '../components/ProductFinder';
 import AccessoryPanel from '../components/AccessoryPanel';
 import { addDaysISO, inr, num, showDate, todayISO, uid } from '../lib/format';
@@ -64,6 +65,7 @@ export default function QuoteEditor() {
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
+  const [showShareModal, setShowShareModal] = useState(false);
   const [partySuggestField, setPartySuggestField] = useState<'name' | 'mobile' | null>(null);
   const [sectionTitle, setSectionTitle] = useState('');
   const editorRef = useRef<HTMLDivElement>(null);
@@ -496,6 +498,7 @@ export default function QuoteEditor() {
         </div>
         {isSaved && (
           <div className="actions" style={{ marginTop: 0 }}>
+            <button className="btn" onClick={() => setShowShareModal(true)}>Share link</button>
             <button className="btn primary" onClick={onCreateRevision}>Create revision</button>
             <button className="btn" onClick={() => nav('/payments')}>Payments</button>
             <button className="btn" onClick={() => nav('/dispatch')}>Dispatch</button>
@@ -1074,6 +1077,9 @@ export default function QuoteEditor() {
       </section>
       {previewQuote && (
         <PdfPreviewModal quote={previewQuote} profile={profile} onClose={() => setPreviewQuote(null)} />
+      )}
+      {showShareModal && isSaved && (
+        <ShareQuoteModal quote={q} profile={profile} onClose={() => setShowShareModal(false)} onToast={toast} />
       )}
     </div>
   );

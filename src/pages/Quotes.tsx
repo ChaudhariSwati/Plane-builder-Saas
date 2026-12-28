@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import { PdfPreviewModal } from '../components/PdfPreviewModal';
 import { PaginationBar } from '../components/PaginationBar';
+import { ShareQuoteModal } from '../components/ShareQuoteModal';
 import { inr, showDate, todayISO, uid } from '../lib/format';
 import { getCompanySetupStatus, isQuoteReadOnly, quotePaymentSummary } from '../lib/operations';
 import { paginateRows } from '../lib/pagination';
@@ -25,6 +26,7 @@ export default function Quotes() {
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
+  const [shareQuote, setShareQuote] = useState<Quote | null>(null);
   const nav = useNavigate();
 
   const list = useMemo(() => {
@@ -152,6 +154,7 @@ export default function Quotes() {
                           }
                           setPreviewQuote(q);
                         }}>PDF</button>
+                        <button className="btn small" onClick={() => setShareQuote(q)}>Share link</button>
                         <button className="btn small" onClick={() => duplicate(q.id)}>Copy</button>
                         <button className="btn small danger" onClick={() => {
                           if (window.confirm(`Delete quotation ${q.number}? This cannot be undone.`)) removeQuote(q.id);
@@ -169,6 +172,9 @@ export default function Quotes() {
       </div>
       {previewQuote && (
         <PdfPreviewModal quote={previewQuote} profile={profile} onClose={() => setPreviewQuote(null)} />
+      )}
+      {shareQuote && (
+        <ShareQuoteModal quote={shareQuote} profile={profile} onClose={() => setShareQuote(null)} onToast={toast} />
       )}
     </div>
   );

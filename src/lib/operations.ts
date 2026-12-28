@@ -487,7 +487,7 @@ export function searchWorkspace(
 
 export interface WorkspaceNotification {
   id: string;
-  category: 'payment' | 'inventory' | 'followup' | 'complaint' | 'attendance';
+  category: 'payment' | 'inventory' | 'followup' | 'complaint' | 'attendance' | 'quote';
   severity: 'warn' | 'info' | 'danger';
   title: string;
   detail: string;
@@ -605,6 +605,19 @@ export function collectNotifications(
 
   const latestQuotes = getLatestRevisionQuotes(data.quotes);
   for (const quote of latestQuotes) {
+    if (quote.customerResponseStatus === 'accepted' || quote.customerResponseStatus === 'rejected') {
+      const accepted = quote.customerResponseStatus === 'accepted';
+      const note = (quote.customerResponseNote ?? '').trim();
+      alerts.push({
+        id: `qresp-${quote.id}`,
+        category: 'quote',
+        severity: accepted ? 'info' : 'warn',
+        title: accepted ? `Quote accepted: ${quote.number}` : `Quote rejected: ${quote.number}`,
+        detail: `${quote.party.name || 'Customer'}${note ? ` · "${note}"` : ''}`,
+        to: `/quotes/${quote.id}`,
+        fingerprint: `qresp:${quote.id}:${quote.customerResponseStatus}:${quote.customerRespondedAt ?? ''}`,
+      });
+    }
     if (quote.status !== 'Approved') continue;
     const summary = quotePaymentSummary(quote, data.payments, data.quotes);
     if (summary.balanceDue <= 0) continue;
@@ -655,6 +668,7 @@ const ALL_NOTIFICATION_TABS: ReadonlyArray<{
   label: string;
   route: string;
 }> = [
+  { key: 'quote', label: 'Quotes', route: '/quotes' },
   { key: 'payment', label: 'Payments', route: '/payments' },
   { key: 'inventory', label: 'Stock', route: '/inventory' },
   { key: 'followup', label: 'Follow-ups', route: '/leads' },

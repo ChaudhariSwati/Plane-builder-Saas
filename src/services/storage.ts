@@ -20,9 +20,12 @@ import type {
   PaymentRecord,
   PriceListMeta,
   PriceRow,
+  PublicQuotePayload,
   Quote,
+  QuoteShareLink,
 } from '../types';
 import { assertValidLeadContact } from '../lib/leadValidation';
+import { buildCompanyShareSnapshot, generateShareToken } from '../lib/quoteShare';
 import { supabase } from '../lib/supabase';
 import {
   attendanceToRow,
@@ -1203,4 +1206,158 @@ export async function importAllStores(raw: unknown): Promise<{ recordCount: numb
   });
 
   return { recordCount: checked.recordCount };
+}
+
+/* ---------- quote share links (Supabase: quote_share_links + public-quote Edge Function) ---------- */
+interface QuoteShareLinkDbRow {
+  id: string;
+  quote_id: string;
+  token: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+  response_status: 'pending' | 'accepted' | 'rejected';
+  response_note: string;
+  responded_at: string | null;
+  view_count: number;
+  last_viewed_at: string | null;
+  created_at: string;
+}
+
+function rowToShareLink(row: QuoteShareLinkDbRow): QuoteShareLink {
+  const out: QuoteShareLink = {
+    id: row.id,
+    quoteId: row.quote_id,
+    token: row.token,
+    responseStatus: row.response_status || 'pending',
+    responseNote: row.response_note || '',
+    viewCount: Number(row.view_count ?? 0),
+    createdAt: row.created_at,
+  };
+  if (row.expires_at) out.expiresAt = row.expires_at;
+  if (row.revoked_at) out.revokedAt = row.revoked_at;
+  if (row.responded_at) out.respondedAt = row.responded_at;
+  if (row.last_viewed_at) out.lastViewedAt = row.last_viewed_at;
+  return out;
+}
+
+export async function loadQuoteShareLinks(quoteId: string): Promise<QuoteShareLink[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('quote_share_links')
+    .select('id, quote_id, token, expires_at, revoked_at, response_status, response_note, responded_at, view_count, last_viewed_at, created_at')
+    .eq('company_id', ctx.companyId)
+    .eq('quote_id', quoteId)
+    .order('created_at', { ascending: false });
+  if (error) throw formatSupabaseError(error, 'Failed to load share links.');
+  return ((data as QuoteShareLinkDbRow[]) ?? []).map(rowToShareLink);
+}
+
+export async function createQuoteShareLink(
+  quoteId: string,
+  companyProfile: CompanyProfile,
+  expiresAtISO?: string | null,
+): Promise<QuoteShareLink> {
+  const ctx = await requireSupabaseCtx();
+  const token = generateShareToken();
+  const { data, error } = await supabase!
+    .from('quote_share_links')
+    .insert({
+      company_id: ctx.companyId,
+      quote_id: quoteId,
+      created_by: ctx.userId,
+      token,
+      expires_at: expiresAtISO ?? null,
+      company_snapshot: buildCompanyShareSnapshot(companyProfile),
+    })
+    .select('id, quote_id, token, expires_at, revoked_at, response_status, response_note, responded_at, view_count, last_viewed_at, created_at')
+    .single();
+  if (error) throw formatSupabaseError(error, 'Failed to create share link.');
+  return rowToShareLink(data as QuoteShareLinkDbRow);
+}
+
+export async function revokeQuoteShareLink(linkId: string): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const { error } = await supabase!
+    .from('quote_share_links')
+    .update({ revoked_at: new Date().toISOString() })
+    .eq('id', linkId)
+    .eq('company_id', ctx.companyId);
+  if (error) throw formatSupabaseError(error, 'Failed to revoke share link.');
+}
+
+export type PublicQuoteFetchResult =
+  | { ok: true; data: PublicQuotePayload }
+  | { ok: false; status: 'not_found' | 'expired' | 'revoked' | 'rate_limited' | 'error'; error: string };
+
+async function callPublicQuoteFn(body: Record<string, unknown>): Promise<{ status: number; json: Record<string, unknown> }> {
+  const url = import.meta.env?.VITE_SUPABASE_URL;
+  const key = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) {
+    throw new Error('This quotation viewer is not configured yet.');
+  }
+  const endpoint = `${String(url).replace(/\/+$/, '')}/functions/v1/public-quote`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: String(key),
+      Authorization: `Bearer ${String(key)}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return { status: res.status, json };
+}
+
+export async function fetchPublicQuote(token: string): Promise<PublicQuoteFetchResult> {
+  try {
+    const { status, json } = await callPublicQuoteFn({ token, action: 'view' });
+    if (status >= 200 && status < 300 && json.status === 'active') {
+      return { ok: true, data: json as unknown as PublicQuotePayload };
+    }
+    const kind =
+      json.status === 'expired' || json.status === 'revoked' || json.status === 'rate_limited' || json.status === 'not_found'
+        ? json.status
+        : status === 429
+          ? 'rate_limited'
+          : status === 404
+            ? 'not_found'
+            : 'error';
+    return {
+      ok: false,
+      status: kind,
+      error: String(json.error || 'Could not load this quotation.'),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'error',
+      error: err instanceof Error ? err.message : 'Unable to reach quotation server.',
+    };
+  }
+}
+
+export async function submitPublicQuoteResponse(
+  token: string,
+  action: 'accept' | 'reject',
+  note: string,
+): Promise<
+  | { ok: true; responseStatus: 'accepted' | 'rejected'; responseNote: string; respondedAt: string; quoteStatus: string }
+  | { ok: false; error: string }
+> {
+  try {
+    const { status, json } = await callPublicQuoteFn({ token, action, note });
+    if (status >= 200 && status < 300 && json.ok) {
+      return {
+        ok: true,
+        responseStatus: json.responseStatus as 'accepted' | 'rejected',
+        responseNote: String(json.responseNote ?? ''),
+        respondedAt: String(json.respondedAt ?? new Date().toISOString()),
+        quoteStatus: String(json.quoteStatus ?? (action === 'accept' ? 'Approved' : 'Rejected')),
+      };
+    }
+    return { ok: false, error: String(json.error || 'Could not submit your response.') };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach quotation server.' };
+  }
 }

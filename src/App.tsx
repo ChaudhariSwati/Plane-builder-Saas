@@ -25,6 +25,7 @@ const Leads = lazy(() => import('./pages/Leads'));
 const Login = lazy(() => import('./pages/Login'));
 const Payments = lazy(() => import('./pages/Payments'));
 const PriceLists = lazy(() => import('./pages/PriceLists'));
+const PublicQuote = lazy(() => import('./pages/PublicQuote'));
 const QuoteEditor = lazy(() => import('./pages/QuoteEditor'));
 const Quotes = lazy(() => import('./pages/Quotes'));
 const Reports = lazy(() => import('./pages/Reports'));
@@ -111,6 +112,7 @@ export default function App() {
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/accept-invite" element={<AcceptInvite />} />
+        <Route path="/q/:token" element={<PublicQuote />} />
         <Route path="/*" element={<ProtectedWorkspace />} />
       </Routes>
     </Suspense>

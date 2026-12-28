@@ -704,9 +704,9 @@ test('notification centre includes all 5 alert types and respects role access', 
 
   assert.deepEqual(
     getNotificationTabsForRole('admin').map((t) => t.key),
-    ['all', 'payment', 'inventory', 'followup', 'complaint', 'attendance'],
+    ['all', 'quote', 'payment', 'inventory', 'followup', 'complaint', 'attendance'],
   );
-  assert.deepEqual(getNotificationTabsForRole('sales').map((t) => t.key), ['all', 'payment', 'followup']);
+  assert.deepEqual(getNotificationTabsForRole('sales').map((t) => t.key), ['all', 'quote', 'payment', 'followup']);
   assert.deepEqual(getNotificationTabsForRole('store').map((t) => t.key), ['all', 'inventory']);
   assert.deepEqual(getNotificationTabsForRole('technician').map((t) => t.key), ['all', 'complaint']);
 });

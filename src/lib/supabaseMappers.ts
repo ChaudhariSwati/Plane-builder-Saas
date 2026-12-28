@@ -89,6 +89,9 @@ export interface QuoteDbRow {
   revision_no: number | null;
   parent_quote_id: string | null;
   superseded_by_quote_id: string | null;
+  customer_response_status?: 'accepted' | 'rejected' | null;
+  customer_response_note?: string | null;
+  customer_responded_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -244,7 +247,7 @@ export function rowToQuote(row: QuoteDbRow, itemRows: QuoteItemDbRow[]): Quote {
       kind: ir.kind === 'section' ? 'section' : undefined,
     }));
 
-  return {
+  const mapped: Quote = {
     id: row.id,
     number: row.number ?? '',
     date: row.date,
@@ -271,6 +274,12 @@ export function rowToQuote(row: QuoteDbRow, itemRows: QuoteItemDbRow[]): Quote {
     parentQuoteId: row.parent_quote_id || undefined,
     supersededByQuoteId: row.superseded_by_quote_id || undefined,
   };
+  if (row.customer_response_status === 'accepted' || row.customer_response_status === 'rejected') {
+    mapped.customerResponseStatus = row.customer_response_status;
+  }
+  if (row.customer_response_note) mapped.customerResponseNote = row.customer_response_note;
+  if (row.customer_responded_at) mapped.customerRespondedAt = row.customer_responded_at;
+  return mapped;
 }
 
 /** Computes the next sequential quote number (e.g. Q-0001) avoiding collisions with existing numbers. */

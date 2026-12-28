@@ -76,6 +76,46 @@ export interface Quote {
   revisionNo?: number;
   parentQuoteId?: string;
   supersededByQuoteId?: string;
+  customerResponseStatus?: 'accepted' | 'rejected';
+  customerResponseNote?: string;
+  customerRespondedAt?: string;
+}
+
+export interface QuoteShareLink {
+  id: string;
+  quoteId: string;
+  token: string;
+  expiresAt?: string;
+  revokedAt?: string;
+  responseStatus: 'pending' | 'accepted' | 'rejected';
+  responseNote: string;
+  respondedAt?: string;
+  viewCount: number;
+  lastViewedAt?: string;
+  createdAt: string;
+}
+
+export interface PublicCompanyHeader {
+  name: string;
+  address: string;
+  phone: string;
+  email: string;
+  gstin: string;
+  logo: string;
+  terms: string;
+  bankDetails: string;
+}
+
+export interface PublicQuotePayload {
+  status: 'active';
+  company: PublicCompanyHeader;
+  quote: Quote;
+  share: {
+    expiresAt?: string;
+    responseStatus: 'pending' | 'accepted' | 'rejected';
+    responseNote: string;
+    respondedAt?: string;
+  };
 }
 
 export interface CompanyProfile {
