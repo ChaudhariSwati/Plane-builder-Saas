@@ -4,9 +4,12 @@ import fs from 'node:fs';
 import {
   canAccessRoute,
   isAdminRole,
+  isAuthLinkError,
+  isInviteAuthLink,
   isSessionExpired,
   safeRedirectPath,
   validatePassword,
+  validatePasswordMatch,
 } from '../src/lib/auth.ts';
 
 test('canAccessRoute enforces admin-only pages and role allowlists', () => {
@@ -58,6 +61,56 @@ test('isSessionExpired, validatePassword, and safeRedirectPath behave safely', (
   assert.equal(safeRedirectPath('//evil.example'), '/dashboard');
   assert.equal(safeRedirectPath('/login'), '/dashboard');
   assert.equal(safeRedirectPath('/reset-password'), '/dashboard');
+  assert.equal(safeRedirectPath('/accept-invite'), '/dashboard');
+
+  assert.equal(validatePasswordMatch('secret123', 'secret123'), undefined);
+  assert.equal(validatePasswordMatch('secret123', 'different'), 'Passwords do not match');
+
+  assert.equal(isAuthLinkError('', ''), false);
+  assert.equal(isAuthLinkError('', '#access_token=abc&type=invite'), false);
+  assert.equal(isAuthLinkError('', '#error=access_denied&error_code=otp_expired'), true);
+  assert.equal(isAuthLinkError('?error_code=otp_expired', ''), true);
+
+  assert.equal(isInviteAuthLink('', '#access_token=abc&type=invite'), true);
+  assert.equal(isInviteAuthLink('?type=invite', ''), true);
+  assert.equal(isInviteAuthLink('', '#access_token=abc&type=recovery'), false);
+});
+
+test('accept-invite route, page copy, StaffAccess redirect, and failed invite rollback are wired properly', () => {
+  const appSrc = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.ok(appSrc.includes('path="/accept-invite"'));
+  assert.ok(appSrc.includes('path="/reset-password"'));
+
+  const resetSrc = fs.readFileSync(new URL('../src/pages/ResetPassword.tsx', import.meta.url), 'utf8');
+  assert.ok(resetSrc.includes('isInviteAuthLink'));
+  assert.ok(resetSrc.includes("pathname: '/accept-invite'"));
+
+  const acceptSrc = fs.readFileSync(new URL('../src/pages/AcceptInvite.tsx', import.meta.url), 'utf8');
+  assert.ok(acceptSrc.includes('Create a new account'));
+  assert.ok(acceptSrc.includes('Email ID'));
+  assert.ok(acceptSrc.includes('New password'));
+  assert.ok(acceptSrc.includes('Confirm new password'));
+  assert.ok(acceptSrc.includes('Create account'));
+  assert.ok(acceptSrc.includes('Invitation expired. Ask your admin for a new one.'));
+  assert.ok(acceptSrc.includes('PasswordConfirmFields'));
+  assert.ok(acceptSrc.includes("nav('/dashboard', { replace: true })"));
+
+  const staffSrc = fs.readFileSync(new URL('../src/pages/StaffAccess.tsx', import.meta.url), 'utf8');
+  assert.ok(staffSrc.includes('${window.location.origin}/accept-invite'));
+  assert.ok(!staffSrc.includes('/reset-password'));
+  assert.ok(!staffSrc.includes("from('staff_invitations').upsert("));
+
+  const fnSrc = fs.readFileSync(new URL('../supabase/functions/invite-staff/index.ts', import.meta.url), 'utf8');
+  assert.ok(fnSrc.includes(".from('staff_invitations').delete()"));
+  assert.ok(fnSrc.includes('prevInvite'));
+
+  const rpcSql = fs.readFileSync(
+    new URL('../supabase/migrations/20261228000000_profile_self_name_update.sql', import.meta.url),
+    'utf8',
+  );
+  assert.ok(rpcSql.includes('update_own_profile_name'));
+  assert.ok(rpcSql.includes('revoke all on function public.update_own_profile_name(text) from public, anon;'));
+  assert.ok(rpcSql.includes('grant execute on function public.update_own_profile_name(text) to authenticated;'));
 });
 
 test('Supabase migration enables RLS, revokes anon access, and scopes policies to company', () => {

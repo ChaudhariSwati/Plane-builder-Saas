@@ -31,7 +31,8 @@ export interface AuthState {
   signIn: (email: string, password: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   signOut: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<{ ok: true } | { ok: false; error: string }>;
-  updatePassword: (newPassword: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  updatePassword: (newPassword: string, fullName?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  updateProfileName: (fullName: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   refreshProfile: () => Promise<void>;
   logActivity: (
     action: string,
@@ -277,19 +278,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updatePassword = useCallback(
-    async (newPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+    async (newPassword: string, fullName?: string): Promise<{ ok: true } | { ok: false; error: string }> => {
       if (!supabase) {
         return { ok: false, error: 'Supabase is not configured.' };
       }
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
+      const payload = cleanName
+        ? { password: newPassword, data: { full_name: cleanName } }
+        : { password: newPassword };
+      const { error } = await supabase.auth.updateUser(payload);
       if (error) return { ok: false, error: error.message };
       const current = profileRef.current;
       if (current) {
-        await insertLog(current, 'auth.password_reset', 'auth', current.id);
+        await insertLog(
+          current,
+          cleanName ? 'auth.invite_accepted' : 'auth.password_reset',
+          'auth',
+          current.id,
+        );
       }
       return { ok: true };
     },
     [insertLog],
+  );
+
+  const updateProfileName = useCallback(
+    async (fullName: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!supabase) {
+        return { ok: false, error: 'Supabase is not configured.' };
+      }
+      const cleanName = fullName.trim();
+      if (!cleanName) {
+        return { ok: false, error: 'Full name is required.' };
+      }
+      const userId = session?.user?.id ?? profileRef.current?.id;
+      if (!userId) {
+        return { ok: false, error: 'No active session.' };
+      }
+      const rpcRes = await supabase.rpc('update_own_profile_name', { p_full_name: cleanName });
+      if (rpcRes.error) {
+        const missingFn =
+          rpcRes.error.code === 'PGRST202' ||
+          rpcRes.error.code === '42883' ||
+          /could not find the function/i.test(rpcRes.error.message || '');
+        if (!missingFn) {
+          return { ok: false, error: rpcRes.error.message };
+        }
+        const updRes = await supabase
+          .from('profiles')
+          .update({ full_name: cleanName })
+          .eq('id', userId);
+        if (updRes.error) {
+          return { ok: false, error: updRes.error.message };
+        }
+      }
+      if (session?.user) {
+        await loadProfileForUser(session.user);
+      }
+      return { ok: true };
+    },
+    [loadProfileForUser, session],
   );
 
   const refreshProfile = useCallback(async () => {
@@ -324,6 +372,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut,
       requestPasswordReset,
       updatePassword,
+      updateProfileName,
       refreshProfile,
       logActivity,
     }),
@@ -338,6 +387,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut,
       requestPasswordReset,
       updatePassword,
+      updateProfileName,
       refreshProfile,
       logActivity,
     ],

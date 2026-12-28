@@ -72,43 +72,27 @@ export default function StaffAccess() {
 
     setInviteBusy(true);
     try {
-      // Preferred secure path: call Edge Function (uses service_role key server-side)
+      // Call Edge Function (uses service_role key server-side)
       const fnRes = await supabase.functions.invoke('invite-staff', {
         body: {
           email: eRes.value,
           fullName: nRes.value,
           role,
-          redirectTo: `${window.location.origin}/reset-password`,
+          redirectTo: `${window.location.origin}/accept-invite`,
         },
       });
 
-      if (fnRes.error) {
-        // Fallback: save pending invitation row so DB trigger assigns company & role once user is invited from Dashboard
-        const { error: invErr } = await supabase.from('staff_invitations').upsert(
-          {
-            company_id: profile.company_id,
-            email: eRes.value,
-            full_name: nRes.value,
-            role,
-            invited_by: profile.id,
-            status: 'pending',
-          },
-          { onConflict: 'company_id,email' },
-        );
-        if (invErr) {
-          toast(`Invite failed: ${invErr.message}`);
-          return;
-        }
-        await logActivity('staff.invited', 'staff_invitation', eRes.value, {
-          email: eRes.value,
-          role,
-          mode: 'pending_record',
-        });
-        toast('Saved pending invite. Deploy invite-staff Edge Function or send invite from Supabase Dashboard.');
-      } else {
-        toast(`Invitation email sent to ${eRes.value}`);
+      const serverError =
+        fnRes.data && typeof fnRes.data === 'object' && 'error' in fnRes.data && fnRes.data.error
+          ? String(fnRes.data.error)
+          : '';
+      if (fnRes.error || serverError) {
+        const msg = serverError || fnRes.error?.message || 'Could not send invitation email.';
+        toast(`Invite failed: ${msg}`);
+        return;
       }
 
+      toast(`Invitation email sent to ${eRes.value}`);
       setEmail('');
       setFullName('');
       setRole('sales');

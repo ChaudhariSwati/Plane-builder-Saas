@@ -104,13 +104,47 @@ export function validatePassword(raw: unknown, label = 'Password'): { ok: boolea
   return { ok: true, value: str };
 }
 
+/** Validates that a password confirmation matches the chosen password. */
+export function validatePasswordMatch(password: string, confirm: string): string | undefined {
+  return confirm !== password ? 'Passwords do not match' : undefined;
+}
+
+/** Returns true when a Supabase auth redirect URL is for an invitation flow. */
+export function isInviteAuthLink(search: string, hash: string): boolean {
+  const cleanSearch = search.startsWith('?') ? search.slice(1) : search;
+  const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  for (const part of [cleanSearch, cleanHash]) {
+    if (!part) continue;
+    const params = new URLSearchParams(part);
+    if (params.get('type')?.toLowerCase() === 'invite') return true;
+  }
+  return false;
+}
+
+/** Returns true when a Supabase auth redirect URL carries an error (e.g. expired invite/reset link). */
+export function isAuthLinkError(search: string, hash: string): boolean {
+  const cleanSearch = search.startsWith('?') ? search.slice(1) : search;
+  const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  for (const part of [cleanSearch, cleanHash]) {
+    if (!part) continue;
+    const params = new URLSearchParams(part);
+    if (params.get('error') || params.get('error_code')) return true;
+  }
+  return false;
+}
+
 /** Sanitizes post-login redirect paths to prevent open redirects or auth-page loops. */
 export function safeRedirectPath(raw: unknown, fallback = '/dashboard'): string {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return fallback;
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('/login') || lower.startsWith('/forgot-password') || lower.startsWith('/reset-password')) {
+  if (
+    lower.startsWith('/login') ||
+    lower.startsWith('/forgot-password') ||
+    lower.startsWith('/reset-password') ||
+    lower.startsWith('/accept-invite')
+  ) {
     return fallback;
   }
   return trimmed;

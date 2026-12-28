@@ -1,13 +1,71 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { FieldError } from '../components/FieldError';
-import { validatePassword } from '../lib/auth';
+import { isInviteAuthLink, validatePassword, validatePasswordMatch } from '../lib/auth';
+
+export interface PasswordConfirmFieldsProps {
+  idPrefix: string;
+  passwordLabel: string;
+  confirmLabel?: string;
+  password: string;
+  confirm: string;
+  passErr?: string;
+  confErr?: string;
+  onPasswordChange: (value: string) => void;
+  onConfirmChange: (value: string) => void;
+}
+
+export function PasswordConfirmFields({
+  idPrefix,
+  passwordLabel,
+  confirmLabel = 'Confirm Password',
+  password,
+  confirm,
+  passErr,
+  confErr,
+  onPasswordChange,
+  onConfirmChange,
+}: PasswordConfirmFieldsProps) {
+  return (
+    <>
+      <div className={`field${passErr ? ' has-error' : ''}`}>
+        <label htmlFor={`${idPrefix}-password`}>{passwordLabel}</label>
+        <input
+          id={`${idPrefix}-password`}
+          type="password"
+          autoComplete="new-password"
+          value={password}
+          aria-invalid={Boolean(passErr)}
+          onChange={(e) => onPasswordChange(e.target.value)}
+          placeholder="At least 8 characters"
+        />
+        <FieldError error={passErr} />
+      </div>
+
+      <div className={`field${confErr ? ' has-error' : ''}`} style={{ marginTop: 10 }}>
+        <label htmlFor={`${idPrefix}-confirm`}>{confirmLabel}</label>
+        <input
+          id={`${idPrefix}-confirm`}
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          aria-invalid={Boolean(confErr)}
+          onChange={(e) => onConfirmChange(e.target.value)}
+          placeholder="Re-enter password"
+        />
+        <FieldError error={confErr} />
+      </div>
+    </>
+  );
+}
 
 export default function ResetPassword() {
   const { isConfigured, loading, session, updatePassword } = useAuth();
+  const location = useLocation();
   const nav = useNavigate();
 
+  const [redirectToInvite] = useState(() => isInviteAuthLink(location.search, location.hash));
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [passErr, setPassErr] = useState<string | undefined>();
@@ -16,12 +74,21 @@ export default function ResetPassword() {
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  if (redirectToInvite) {
+    return (
+      <Navigate
+        to={{ pathname: '/accept-invite', search: location.search, hash: location.hash }}
+        replace
+      />
+    );
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setFormErr('');
     const pRes = validatePassword(password, 'New password');
     setPassErr(pRes.error);
-    const cErr = confirm !== password ? 'Passwords do not match' : undefined;
+    const cErr = validatePasswordMatch(password, confirm);
     setConfErr(cErr);
     if (!pRes.ok || cErr) return;
 
@@ -79,39 +146,22 @@ export default function ResetPassword() {
           </div>
         ) : (
           <form onSubmit={onSubmit} noValidate>
-            <div className={`field${passErr ? ' has-error' : ''}`}>
-              <label htmlFor="rp-password">New Password</label>
-              <input
-                id="rp-password"
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                aria-invalid={Boolean(passErr)}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  setPassErr(undefined);
-                }}
-                placeholder="At least 8 characters"
-              />
-              <FieldError error={passErr} />
-            </div>
-
-            <div className={`field${confErr ? ' has-error' : ''}`} style={{ marginTop: 10 }}>
-              <label htmlFor="rp-confirm">Confirm Password</label>
-              <input
-                id="rp-confirm"
-                type="password"
-                autoComplete="new-password"
-                value={confirm}
-                aria-invalid={Boolean(confErr)}
-                onChange={(e) => {
-                  setConfirm(e.target.value);
-                  setConfErr(undefined);
-                }}
-                placeholder="Re-enter password"
-              />
-              <FieldError error={confErr} />
-            </div>
+            <PasswordConfirmFields
+              idPrefix="rp"
+              passwordLabel="New Password"
+              password={password}
+              confirm={confirm}
+              passErr={passErr}
+              confErr={confErr}
+              onPasswordChange={(val) => {
+                setPassword(val);
+                setPassErr(undefined);
+              }}
+              onConfirmChange={(val) => {
+                setConfirm(val);
+                setConfErr(undefined);
+              }}
+            />
 
             <button
               type="submit"

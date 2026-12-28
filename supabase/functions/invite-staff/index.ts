@@ -156,6 +156,14 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Snapshot any existing invite row so failed sends don't leave stray pending invites
+    const { data: prevInvite } = await adminClient
+      .from('staff_invitations')
+      .select('id, full_name, role, invited_by, status')
+      .eq('company_id', callerProfile.company_id)
+      .eq('email', email)
+      .maybeSingle();
+
     // Upsert invitation record first so the DB trigger picks up company_id and role
     const { data: inviteRow, error: invErr } = await adminClient
       .from('staff_invitations')
@@ -186,7 +194,20 @@ Deno.serve(async (req) => {
     });
 
     if (sendErr) {
-      return new Response(JSON.stringify({ error: sendErr.message, invite: inviteRow }), {
+      if (prevInvite) {
+        await adminClient
+          .from('staff_invitations')
+          .update({
+            full_name: prevInvite.full_name,
+            role: prevInvite.role,
+            invited_by: prevInvite.invited_by,
+            status: prevInvite.status,
+          })
+          .eq('id', prevInvite.id);
+      } else if (inviteRow?.id) {
+        await adminClient.from('staff_invitations').delete().eq('id', inviteRow.id);
+      }
+      return new Response(JSON.stringify({ error: sendErr.message }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });

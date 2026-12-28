@@ -13,6 +13,7 @@ import {
   type WorkspaceNotification,
 } from './lib/operations';
 
+const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
 const ActivityLog = lazy(() => import('./pages/ActivityLog'));
 const Complaints = lazy(() => import('./pages/Complaints'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -109,6 +110,7 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/accept-invite" element={<AcceptInvite />} />
         <Route path="/*" element={<ProtectedWorkspace />} />
       </Routes>
     </Suspense>
