@@ -175,8 +175,8 @@ export default function Reports() {
       <div>
         <div className="page-head">
           <div>
-            <div className="skeleton-line" style={{ width: 220, height: 24 }} />
-            <div className="skeleton-line" style={{ width: 320, height: 14, marginTop: 8 }} />
+            <div className="skeleton-line" style={{ maxWidth: 220, width: '100%', height: 24 }} />
+            <div className="skeleton-line" style={{ maxWidth: 320, width: '100%', height: 14, marginTop: 8 }} />
           </div>
         </div>
         <div className="kpi-grid">

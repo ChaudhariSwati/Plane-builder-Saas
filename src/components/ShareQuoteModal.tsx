@@ -94,7 +94,7 @@ export function ShareQuoteModal({ quote, profile, onClose, onToast }: ShareQuote
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card" style={{ maxWidth: 620, width: '94vw' }}>
+      <div className="modal-card share-modal-card">
         <div className="modal-head">
           <div>
             <h2 style={{ margin: 0 }}>Share {quote.number || 'Quotation'}</h2>

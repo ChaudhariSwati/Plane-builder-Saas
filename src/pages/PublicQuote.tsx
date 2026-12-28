@@ -127,13 +127,13 @@ export default function PublicQuote() {
       <div style={{ maxWidth: 880, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* Company Header */}
         <section className="card" style={{ padding: 20 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+          <div className="public-quote-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
               {company.logo && (
                 <img
                   src={company.logo}
                   alt={company.name || 'Company logo'}
-                  style={{ width: 52, height: 52, objectFit: 'contain', borderRadius: 8, border: '1px solid var(--line)', background: '#fff' }}
+                  style={{ width: 52, height: 52, objectFit: 'contain', borderRadius: 8, border: '1px solid var(--line)', background: '#fff', flexShrink: 0 }}
                 />
               )}
               <div>
@@ -146,7 +146,7 @@ export default function PublicQuote() {
                 </div>
               </div>
             </div>
-            <div style={{ textAlign: 'right' }}>
+            <div className="public-quote-meta" style={{ textAlign: 'right' }}>
               <div className="small muted" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>QUOTATION</div>
               <div className="strong" style={{ fontSize: 18 }}>{quote.number}</div>
               <div className="small muted">Date: {showDate(quote.date)}</div>
@@ -223,7 +223,7 @@ export default function PublicQuote() {
             <div className="small muted" style={{ maxWidth: 420 }}>
               <strong>Amount in words:</strong> {amountInWords(t.grand)}
             </div>
-            <div className="totals" style={{ minWidth: 250 }}>
+            <div className="totals" style={{ flex: '1 1 240px', maxWidth: 360, width: '100%' }}>
               <div><span>Total MRP</span><span>{inr(t.mrpTotal)}</span></div>
               <div><span>Discount</span><span className="green">− {inr(t.discount)}</span></div>
               <div><span>Net amount</span><span>{inr(t.net)}</span></div>
