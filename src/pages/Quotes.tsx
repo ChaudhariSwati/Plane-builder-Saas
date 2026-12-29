@@ -113,7 +113,16 @@ export default function Quotes() {
           )}
         </div>
         {list.length === 0 ? (
-          <div className="empty">{quotes.length ? 'No quotation matches your filters.' : 'No quotations yet. Make your first one from New Quote.'}</div>
+          quotes.length ? (
+            <div className="empty">No quotation matches your filters.</div>
+          ) : (
+            <div className="zb-empty-hero">
+              <div className="zb-empty-icon" aria-hidden="true">▤</div>
+              <h2>Seal the deal.</h2>
+              <p className="muted">With quotes, give your customers an offer they can&apos;t refuse!</p>
+              <Link className="btn primary" to="/new">+ CREATE NEW QUOTE</Link>
+            </div>
+          )
         ) : (
           <>
           <div className="table-wrap">

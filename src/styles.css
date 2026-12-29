@@ -1,15 +1,19 @@
-/* Light, simple theme. Change --brand to re-colour the whole app. */
+/* Zoho Books–inspired light workspace with dark slate topbar & crisp azure accents. */
 :root {
-  --brand: #1d4ed8;
-  --brand-soft: #eff4ff;
-  --bg: #f5f7fb;
+  --brand: #2563eb;
+  --brand-azure: #408dfb;
+  --brand-soft: #eff6ff;
+  --zb-topbar: #1e2438;
+  --zb-sidebar: #f7f8fc;
+  --bg: #f4f6fb;
   --card: #ffffff;
   --ink: #111827;
-  --muted: #6b7280;
-  --line: #e5e7eb;
-  --green: #047857;
-  --red: #b91c1c;
-  --radius: 12px;
+  --muted: #64748b;
+  --line: #e6e9f2;
+  --green: #059669;
+  --red: #dc2626;
+  --orange: #f97316;
+  --radius: 10px;
   color-scheme: light;
 }
 * { box-sizing: border-box; min-width: 0; }
@@ -379,12 +383,17 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 .dash-card-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
 .dash-list {
   list-style: none; margin: 0; padding: 0;
-  display: flex; flex-direction: column; max-height: 290px; overflow-y: auto;
+  display: flex; flex-direction: column; max-height: 290px;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent;
 }
+.dash-list::-webkit-scrollbar { width: 6px; height: 6px; }
+.dash-list::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+.dash-list::-webkit-scrollbar-track { background: transparent; }
 .dash-row {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 10px 8px; margin: 0 -8px; border-radius: 8px;
-  border-bottom: 1px solid #f3f4f6; transition: background .12s;
+  padding: 10px 6px; margin: 0; border-radius: 7px;
+  border-bottom: 1px solid #f1f5f9; transition: background .12s;
 }
 .dash-row:last-child { border-bottom: 0; }
 .dash-row.clickable { cursor: pointer; }
@@ -1001,5 +1010,938 @@ html, body {
   .auth-card {
     padding: 20px 16px;
     border-radius: 12px;
+  }
+}
+
+/* ---------- Zoho Books–Inspired Shell & Dashboard ---------- */
+.zb-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+/* Full-width dark slate top header bar */
+.zb-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  width: 100%;
+  height: 50px;
+  background: var(--zb-topbar);
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, .07);
+}
+.zb-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 196px;
+  flex-shrink: 0;
+}
+.zb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: #fff;
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -.01em;
+}
+.zb-logo-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #408dfb, #2563eb);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.zb-brand-name {
+  white-space: nowrap;
+}
+.zb-search {
+  position: relative;
+  flex: 1;
+  max-width: 390px;
+}
+.zb-search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: rgba(255, 255, 255, .6);
+  font-size: 14px;
+  pointer-events: none;
+}
+.zb-search input {
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 12px 4px 30px;
+  background: rgba(255, 255, 255, .09);
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 7px;
+  color: #fff;
+  font-size: 13px;
+}
+.zb-search input::placeholder {
+  color: rgba(226, 232, 240, .62);
+}
+.zb-search input:focus {
+  background: rgba(255, 255, 255, .14);
+  border-color: var(--brand-azure);
+  box-shadow: 0 0 0 2px rgba(64, 141, 251, .28);
+}
+.zb-search .global-search-pop {
+  color: var(--ink);
+  top: 40px;
+}
+.zb-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.zb-plan-text {
+  font-size: 12px;
+  color: rgba(226, 232, 240, .75);
+  white-space: nowrap;
+  padding-right: 6px;
+}
+.zb-org-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 10px;
+  border-left: 1px solid rgba(255, 255, 255, .16);
+  border-right: 1px solid rgba(255, 255, 255, .16);
+}
+.zb-pop-wrap {
+  position: relative;
+}
+.zb-quick-add {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--brand-azure);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: filter .15s;
+}
+.zb-quick-add:hover {
+  filter: brightness(1.1);
+}
+.zb-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: rgba(248, 250, 252, .86);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  cursor: pointer;
+  transition: background .14s;
+}
+.zb-icon-btn:hover {
+  background: rgba(255, 255, 255, .12);
+  color: #fff;
+}
+.zb-topbar .notif-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: rgba(248, 250, 252, .88);
+}
+.zb-topbar .notif-btn:hover {
+  background: rgba(255, 255, 255, .12);
+}
+.zb-topbar .notif-dot {
+  top: 0;
+  right: -2px;
+  min-width: 16px;
+  height: 16px;
+  font-size: 10px;
+}
+.zb-topbar .notif-pop {
+  color: var(--ink);
+  top: 42px;
+}
+.zb-avatar-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 99px;
+  border: 2px solid rgba(255, 255, 255, .25);
+  background: #a855f7;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.zb-menu-pop {
+  position: absolute;
+  right: 0;
+  top: 40px;
+  min-width: 220px;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, .18);
+  padding: 6px;
+  z-index: 45;
+}
+.zb-menu-head {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--muted);
+  padding: 6px 10px 4px;
+}
+.zb-user-pop-head {
+  padding: 8px 10px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.zb-user-pop-head strong { font-size: 13px; }
+.zb-user-pop-head small { font-size: 11.5px; color: var(--muted); }
+.zb-menu-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.zb-menu-item strong { font-size: 13px; font-weight: 600; color: var(--ink); }
+.zb-menu-item small { font-size: 11.5px; color: var(--muted); }
+.zb-menu-item:hover { background: var(--brand-soft); }
+.zb-menu-item.danger strong { color: var(--red); }
+
+/* Sidebar sitting below the dark topbar */
+.zb-body-wrap {
+  flex: 1;
+  min-height: calc(100vh - 52px);
+}
+.zb-sidebar {
+  top: 52px;
+  height: calc(100vh - 52px);
+  width: 224px;
+  background: var(--zb-sidebar);
+  border-right: 1px solid var(--line);
+}
+.zb-sidebar .sb-nav {
+  padding: 12px 10px 16px;
+  gap: 2px;
+}
+.zb-sidebar .sb-group-title {
+  font-size: 10.5px;
+  letter-spacing: .07em;
+  color: #64748b;
+  padding: 14px 10px 5px;
+}
+.zb-sidebar .sb-link {
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 13.5px;
+  color: #334155;
+}
+.zb-sidebar .sb-link:hover {
+  background: #edf1f8;
+  color: #0f172a;
+}
+.zb-sidebar .sb-link.active {
+  background: var(--brand-azure);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(64, 141, 251, .28);
+}
+.zb-sidebar .sb-link.active .sb-badge {
+  background: rgba(255, 255, 255, .24);
+  color: #fff;
+}
+.zb-sidebar .sb-badge {
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 10.5px;
+}
+.zb-sidebar .sb-footer {
+  background: var(--zb-sidebar);
+  border-top: 1px solid var(--line);
+}
+
+/* Zoho Books Dashboard Hero Banner & Underline Tabs */
+.zb-dashboard {
+  margin: -22px -22px 0;
+}
+.zb-hero {
+  background-color: #fbfcfe;
+  background-image:
+    radial-gradient(#e2e8f0 0.8px, transparent 0.8px),
+    linear-gradient(135deg, rgba(239, 246, 255, .65) 0%, rgba(255, 255, 255, .95) 55%, rgba(248, 250, 252, .9) 100%);
+  background-size: 22px 22px, 100% 100%;
+  border-bottom: 1px solid var(--line);
+  padding: 20px 26px 0;
+}
+.zb-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.zb-hero-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.zb-hero-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  color: #475569;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
+  flex-shrink: 0;
+}
+.zb-hero-id h1 {
+  font-size: 21px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.zb-hero-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.zb-hero-tabs {
+  display: flex;
+  gap: 22px;
+  margin-top: 16px;
+  overflow-x: auto;
+}
+.zb-tab {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 8px 2px 11px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.zb-tab:hover { color: #0f172a; }
+.zb-tab.active {
+  color: #0f172a;
+  font-weight: 600;
+}
+.zb-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 99px;
+  background: var(--brand-azure);
+}
+.zb-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--orange);
+}
+.zb-content-pad {
+  padding: 18px 26px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Zoho Books Setup Banner & Summary Cards */
+.zb-setup-banner {
+  background: #fff;
+  border: 1px solid #fde68a;
+  border-left: 4px solid var(--orange);
+  border-radius: 10px;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+}
+.zb-setup-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.zb-setup-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #fff7ed;
+  color: #ea580c;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.zb-summary-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.zb-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px 20px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+}
+.zb-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #f1f5f9;
+}
+.zb-dashed-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: #1e293b;
+  border-bottom: 1.5px dashed #cbd5e1;
+  padding-bottom: 1px;
+  display: inline-block;
+}
+.zb-new-link {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--brand);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.zb-new-link:hover { text-decoration: underline; }
+.zb-big-amount {
+  font-size: 26px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 4px 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+.zb-progress-track {
+  height: 8px;
+  border-radius: 4px;
+  background: #eef2f7;
+  overflow: hidden;
+  display: flex;
+}
+.zb-progress-seg {
+  height: 100%;
+  transition: width .45s cubic-bezier(.22, 1, .36, 1);
+}
+.zb-progress-seg.blue { background: var(--brand-azure); }
+.zb-progress-seg.orange { background: var(--orange); }
+.zb-progress-seg.green { background: var(--green); }
+.zb-split-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-top: 12px;
+}
+.zb-split-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.zb-split-stat:hover strong { color: var(--brand); }
+.zb-sq {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.zb-sq.blue { background: var(--brand-azure); }
+.zb-sq.orange { background: var(--orange); }
+.zb-sq.green { background: var(--green); }
+.zb-sq.red { background: var(--red); }
+.zb-sq.purple { background: #8b5cf6; }
+.zb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  display: inline-block;
+  margin-right: 6px;
+}
+.zb-dot.gray { background: #94a3b8; }
+.zb-dot.green { background: var(--green); }
+.zb-dot.red { background: var(--red); }
+.zb-dot.blue { background: var(--brand); }
+
+/* Cash Flow wide card with Zoho Books right summary column */
+.zb-cf-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 20px;
+  align-items: center;
+}
+.zb-cf-side {
+  border-left: 1px solid #f1f5f9;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: right;
+}
+.zb-cf-stat strong {
+  display: block;
+  font-size: 17px;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.zb-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.zb-check-item {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  background: #f8fafc;
+}
+.zb-check-item.done {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.zb-split-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.zb-split-metrics > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.zb-split-metrics strong { margin-left: auto; }
+
+@media (max-width: 960px) {
+  .zb-summary-pair { grid-template-columns: 1fr; }
+  .zb-cf-layout { grid-template-columns: 1fr; }
+  .zb-cf-side {
+    border-left: 0;
+    border-top: 1px solid #f1f5f9;
+    padding-left: 0;
+    padding-top: 14px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    text-align: left;
+  }
+  .zb-plan-text,
+  .zb-org-text { display: none; }
+}
+@media (max-width: 760px) {
+  .zb-topbar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .zb-topbar-left {
+    min-width: 0;
+  }
+  .zb-brand-name,
+  .zb-hide-mobile { display: none; }
+  .zb-sidebar {
+    top: 0;
+    height: 100dvh;
+    z-index: 42;
+  }
+  .zb-dashboard {
+    margin: -14px -12px 0;
+  }
+  .zb-hero {
+    padding: 14px 14px 0;
+  }
+  .zb-hero-right {
+    align-items: flex-start;
+    width: 100%;
+  }
+  .zb-hero-stat { display: none; }
+  .zb-content-pad {
+    padding: 14px 12px 32px;
+    gap: 12px;
+  }
+  .zb-card { padding: 14px; }
+  .zb-big-amount { font-size: 22px; }
+  .zb-topbar .notif-pop {
+    top: calc(54px + env(safe-area-inset-top));
+  }
+}
+
+/* ---------- Zoho Books Full-Width Inner Pages, Tables & Forms ---------- */
+.crm-body {
+  background: #fff;
+}
+.crm-main {
+  max-width: none;
+  margin: 0;
+  padding: 20px 26px 64px;
+  background: #fff;
+}
+.crm-main > .auth-alert {
+  border-radius: 8px;
+  margin-bottom: 16px;
+}
+
+/* Clean Zoho Books page header bar (matches "All Items" & "New Item") */
+.page-head {
+  padding-bottom: 14px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+}
+.page-head h1 {
+  font-size: 21px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -.01em;
+}
+.breadcrumb {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #64748b;
+  letter-spacing: .01em;
+}
+
+/* Crisp flat Zoho Books cards & form sections */
+.card {
+  border-radius: 8px;
+  border-color: var(--line);
+  box-shadow: none;
+  padding: 18px 20px;
+}
+form > section.card {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 18px 0;
+  margin-bottom: 0;
+  background: #fff;
+}
+form > section.card:first-of-type {
+  background: #fbfcfe;
+  margin: -18px -26px 0;
+  padding: 20px 26px 22px;
+  border-bottom: 1px solid var(--line);
+}
+.card h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1e293b;
+  margin-bottom: 14px;
+}
+
+/* Zoho Books form controls: crisp, compact, azure focus, red required labels */
+label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #334155;
+}
+label:has(.req) {
+  color: #dc2626;
+}
+input, select, textarea {
+  border-radius: 6px;
+  border-color: #cbd5e1;
+  min-height: 37px;
+  padding: 7px 10px;
+  font-size: 13.5px;
+  transition: border-color .14s, box-shadow .14s;
+}
+input:hover:not(:focus):not(:disabled),
+select:hover:not(:focus):not(:disabled),
+textarea:hover:not(:focus):not(:disabled) {
+  border-color: #94a3b8;
+}
+input:focus, select:focus, textarea:focus {
+  border-color: var(--brand-azure);
+  box-shadow: 0 0 0 3px rgba(64, 141, 251, .16);
+}
+.btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+  border-color: #cbd5e1;
+  box-shadow: 0 1px 1px rgba(15, 23, 42, .03);
+}
+.btn.primary {
+  background: var(--brand-azure);
+  border-color: var(--brand-azure);
+  color: #fff;
+  font-weight: 600;
+}
+.btn.primary:hover {
+  background: #2563eb;
+  border-color: #2563eb;
+  filter: none;
+}
+.btn.big {
+  min-height: 40px;
+  padding: 0 20px;
+  font-size: 14px;
+}
+.btn.small {
+  min-height: 31px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+/* Sticky Zoho Books Save / Cancel bar anchored cleanly at bottom */
+.actions.sticky {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  background: #fff;
+  margin: 0 -26px -64px;
+  padding: 12px 26px;
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 12px rgba(15, 23, 42, .04);
+}
+
+/* Zoho Books Table Style (matches "All Items" screenshot) */
+.table-wrap {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin-top: 12px;
+}
+table.items th {
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .045em;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+table.items td {
+  padding: 11px 12px;
+  font-size: 13.5px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+}
+table.items tbody tr:hover td {
+  background: #f8fbff;
+}
+.empty {
+  border-style: dashed;
+  border-color: #dbe3ef;
+  background: #fbfcfe;
+  color: #64748b;
+  font-size: 13.5px;
+}
+
+/* Sidebar icon alignment for crisp inline SVGs */
+.sb-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+.zb-dashboard {
+  margin: -20px -26px 0;
+  background: var(--bg);
+  min-height: calc(100vh - 50px);
+}
+.zb-content-pad {
+  background: var(--bg);
+}
+
+@media (max-width: 760px) {
+  .crm-main {
+    padding: 14px 12px calc(72px + env(safe-area-inset-bottom));
+  }
+  form > section.card:first-of-type {
+    margin: -14px -12px 0;
+    padding: 14px 12px 16px;
+  }
+  .actions.sticky {
+    margin: 0 -12px calc(-72px - env(safe-area-inset-bottom));
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .zb-dashboard {
+    margin: -14px -12px 0;
+  }
+  input, select, textarea {
+    font-size: 16px;
+    min-height: 40px;
+  }
+}
+
+/* ---------- Zoho Books Quote Editor & Empty State ---------- */
+.qe-party-band {
+  background: #fbfcfe;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin: -18px -26px 0;
+  padding: 20px 26px 22px;
+}
+.qe-party-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin-bottom: 0;
+}
+.qe-section {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin: 0 -26px;
+  padding: 20px 26px 22px;
+  background: #fff;
+}
+.qe-total-section {
+  border-bottom: 0;
+  padding-bottom: 28px;
+}
+.qe-totals-card {
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px 20px;
+  gap: 10px;
+}
+.qe-totals-card .grand span:last-child {
+  font-size: 22px;
+  color: #0f172a;
+}
+.qe-sticky-bar {
+  align-items: center;
+  gap: 8px;
+}
+.qe-footer-hint {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.qe-page input.mini {
+  width: 68px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+.zb-empty-hero {
+  text-align: center;
+  padding: 56px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.zb-empty-hero h2 {
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.zb-empty-hero p {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.zb-empty-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: #eff6ff;
+  color: var(--brand-azure);
+  font-size: 26px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #dbeafe;
+}
+
+@media (max-width: 1080px) {
+  .qe-party-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .qe-party-band,
+  .qe-section {
+    margin: 0 -12px;
+    padding: 14px 12px 16px;
+  }
+  .qe-party-band {
+    margin-top: -14px;
+  }
+  .qe-footer-hint {
+    margin-left: 0;
+    width: 100%;
+    padding-top: 2px;
+  }
+}
+@media (max-width: 520px) {
+  .qe-party-grid {
+    grid-template-columns: 1fr;
   }
 }

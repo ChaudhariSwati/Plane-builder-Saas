@@ -33,6 +33,54 @@ const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 const Settings = lazy(() => import('./pages/Settings'));
 const StaffAccess = lazy(() => import('./pages/StaffAccess'));
 
+function NavIcon({ name }: { name: string }) {
+  const props = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true as const };
+  switch (name) {
+    case 'home':
+      return <svg {...props}><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V20h14V9.5" /></svg>;
+    case 'leads':
+      return <svg {...props}><circle cx="12" cy="8" r="3.5" /><path d="M5 20c0-3.5 3.1-6 7-6s7 2.5 7 6" /></svg>;
+    case 'plus':
+      return <svg {...props}><path d="M12 5v14M5 12h14" /></svg>;
+    case 'quotes':
+      return <svg {...props}><path d="M6 3h9l4 4v14H6z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h4" /></svg>;
+    case 'payments':
+      return <svg {...props}><rect x="3" y="6" width="18" height="12" rx="2" /><circle cx="12" cy="12" r="2.5" /></svg>;
+    case 'dispatch':
+      return <svg {...props}><path d="M3 6h11v10H3zM14 10h4l3 3v3h-7z" /><circle cx="7.5" cy="17.5" r="1.8" /><circle cx="17.5" cy="17.5" r="1.8" /></svg>;
+    case 'inventory':
+      return <svg {...props}><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z" /><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9" /></svg>;
+    case 'complaints':
+      return <svg {...props}><path d="M5 3v18" /><path d="M5 4h11l-2 4 2 4H5" /></svg>;
+    case 'hrms':
+      return <svg {...props}><circle cx="9" cy="8" r="3" /><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5" /><path d="M16 11a2.5 2.5 0 1 0 0-5M17.5 14c2 .4 3.5 1.9 3.5 4" /></svg>;
+    case 'reports':
+      return <svg {...props}><path d="M4 20h16" /><path d="M7 16v-5M12 16V7M17 16v-3" /></svg>;
+    case 'lists':
+      return <svg {...props}><path d="M4 7h16M4 12h16M4 17h10" /></svg>;
+    case 'team':
+      return <svg {...props}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>;
+    case 'activity':
+      return <svg {...props}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5v5l3.5 2" /></svg>;
+    case 'settings':
+      return <svg {...props}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1-2 2-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21h-2.8v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1-2-2 .1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3v-2.8h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1 2-2 .1.1a1.6 1.6 0 0 0 1.8.3 1.6 1.6 0 0 0 1-1.5V3h2.8v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1 2 2-.1.1a1.6 1.6 0 0 0-.3 1.8 1.6 1.6 0 0 0 1.5 1H21v2.8h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>;
+    case 'logout':
+      return <svg {...props}><path d="M10 17l5-5-5-5" /><path d="M15 12H3" /><path d="M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" /></svg>;
+    case 'collapse':
+      return <svg {...props}><path d="M15 6l-6 6 6 6" /></svg>;
+    case 'expand':
+      return <svg {...props}><path d="M9 6l6 6-6 6" /></svg>;
+    case 'bell':
+      return <svg {...props}><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8" /><path d="M13.7 20a2 2 0 0 1-3.4 0" /></svg>;
+    case 'search':
+      return <svg {...props} width={14} height={14}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>;
+    case 'menu':
+      return <svg {...props}><path d="M4 7h16M4 12h16M4 17h16" /></svg>;
+    default:
+      return null;
+  }
+}
+
 class PageErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
 
@@ -157,9 +205,13 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
   const [mobileOpen, setMobileOpen] = useState(false);
   const [globalQuery, setGlobalQuery] = useState('');
   const [showNotifs, setShowNotifs] = useState(false);
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
   const [notifFilter, setNotifFilter] = useState<'all' | WorkspaceNotification['category']>('all');
   const [clockTick, setClockTick] = useState(() => new Date().toISOString());
   const notifWrapRef = useRef<HTMLDivElement>(null);
+  const quickAddRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setClockTick(new Date().toISOString()), 60_000);
@@ -167,15 +219,22 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
   }, []);
 
   useEffect(() => {
-    if (!showNotifs) return;
+    if (!showNotifs && !showQuickAdd && !showUserMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (notifWrapRef.current && !notifWrapRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (showNotifs && notifWrapRef.current && !notifWrapRef.current.contains(target)) {
         setShowNotifs(false);
+      }
+      if (showQuickAdd && quickAddRef.current && !quickAddRef.current.contains(target)) {
+        setShowQuickAdd(false);
+      }
+      if (showUserMenu && userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setShowUserMenu(false);
       }
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [showNotifs]);
+  }, [showNotifs, showQuickAdd, showUserMenu]);
 
   const today = todayISO();
 
@@ -234,269 +293,371 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
   const navLinkClass = ({ isActive }: { isActive: boolean }) => `sb-link${isActive ? ' active' : ''}`;
   const closeMobile = () => setMobileOpen(false);
   const routeAllowed = canAccessRoute(userRoleKey, location.pathname);
+  const quickCreateItems = [
+    { label: 'New Quotation', to: '/new', desc: 'Create a customer quote' },
+    { label: 'New Lead', to: '/leads?new=1', desc: 'Add an inquiry or visit' },
+    { label: 'Record Payment', to: '/payments', desc: 'Log advance or balance' },
+    { label: 'New Dispatch', to: '/dispatch', desc: 'Generate challan & E-Way' },
+    { label: 'Add Inventory Item', to: '/inventory', desc: 'Track stock & reorder' },
+    { label: 'Log Complaint', to: '/complaints', desc: 'Open a service ticket' },
+  ].filter((item) => canAccessRoute(userRoleKey, item.to));
 
   return (
-    <div className="crm-shell">
-      <div className={`sb-backdrop${mobileOpen ? ' open' : ''}`} onClick={closeMobile} />
-
-      <aside className={`sidebar${collapsed ? ' collapsed' : ''}${mobileOpen ? ' mobile-open' : ''}`}>
-        <div className="sb-brand">
-          <span className="logo-dot">P</span>
-          <div className="sb-brand-text">
-            <strong>Panel Builder</strong>
-            <small>{companyName || profile.name || 'QuoteDesk SaaS'}</small>
-          </div>
-        </div>
-
-        <nav className="sb-nav" aria-label="Main navigation">
-          <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title="Dashboard">
-            <span className="sb-icon">⌂</span>
-            <span className="sb-label">Dashboard</span>
-          </NavLink>
-
-          {(can('/leads') || can('/new') || can('/quotes')) && (
-            <>
-              <div className="sb-group-title">Sales &amp; Pre-Sales</div>
-              {can('/leads') && (
-                <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
-                  <span className="sb-icon">◎</span>
-                  <span className="sb-label">Leads</span>
-                  {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
-                </NavLink>
-              )}
-              {can('/new') && (
-                <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
-                  <span className="sb-icon">＋</span>
-                  <span className="sb-label">New Quote</span>
-                </NavLink>
-              )}
-              {can('/quotes') && (
-                <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
-                  <span className="sb-icon">▤</span>
-                  <span className="sb-label">Quotations</span>
-                  {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
-                </NavLink>
-              )}
-            </>
-          )}
-
-          <div className="sb-group-title">Projects &amp; Execution</div>
-          {can('/payments') && (
-            <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
-              <span className="sb-icon">₹</span>
-              <span className="sb-label">Payments</span>
-            </NavLink>
-          )}
-          {can('/dispatch') && (
-            <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
-              <span className="sb-icon">⛟</span>
-              <span className="sb-label">Dispatch</span>
-              {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
-            </NavLink>
-          )}
-          {can('/inventory') && (
-            <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
-              <span className="sb-icon">◫</span>
-              <span className="sb-label">Inventory</span>
-            </NavLink>
-          )}
-          {can('/complaints') && (
-            <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
-              <span className="sb-icon">⚑</span>
-              <span className="sb-label">Complaints</span>
-              {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
-            </NavLink>
-          )}
-
-          {admin && (
-            <>
-              <div className="sb-group-title">People &amp; Admin</div>
-              <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
-                <span className="sb-icon">👥</span>
-                <span className="sb-label">HRMS</span>
-              </NavLink>
-              <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
-                <span className="sb-icon">📊</span>
-                <span className="sb-label">Reports</span>
-              </NavLink>
-              <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
-                <span className="sb-icon">☰</span>
-                <span className="sb-label">Price Lists</span>
-              </NavLink>
-              <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title="Team Access">
-                <span className="sb-icon">🔐</span>
-                <span className="sb-label">Team Access</span>
-              </NavLink>
-              <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title="Activity Log">
-                <span className="sb-icon">🕒</span>
-                <span className="sb-label">Activity Log</span>
-              </NavLink>
-              <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
-                <span className="sb-icon">⚙</span>
-                <span className="sb-label">Settings</span>
-              </NavLink>
-            </>
-          )}
-        </nav>
-
-        <div className="sb-footer" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div className="zb-shell">
+      <header className="zb-topbar">
+        <div className="zb-topbar-left">
           <button
             type="button"
-            className="sb-collapse-btn"
-            onClick={async () => {
-              await signOut();
-              nav('/login', { replace: true });
-            }}
-            aria-label="Sign out"
-          >
-            <span className="sb-icon">↪</span>
-            <span className="sb-label">Sign out</span>
-          </button>
-          <button
-            type="button"
-            className="sb-collapse-btn"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            <span className="sb-icon">{collapsed ? '»' : '«'}</span>
-            <span className="sb-label">Collapse</span>
-          </button>
-        </div>
-      </aside>
-
-      <div className="crm-body">
-        <header className="crm-topbar">
-          <button
-            type="button"
-            className="mob-menu-btn"
+            className="mob-menu-btn zb-icon-btn"
             onClick={() => setMobileOpen((o) => !o)}
             aria-label="Open menu"
           >
-            ☰
+            <NavIcon name="menu" />
           </button>
+          <NavLink to="/dashboard" className="zb-brand" onClick={closeMobile}>
+            <span className="zb-logo-mark">P</span>
+            <span className="zb-brand-name">Panel Builder</span>
+          </NavLink>
+        </div>
 
-          <div className="global-search">
-            <input
-              value={globalQuery}
-              onChange={(e) => setGlobalQuery(e.target.value)}
-              placeholder="Search leads, quotes, mobile, city, challan..."
-              aria-label="Global search"
-            />
-            {globalQuery.trim() && (
-              <div className="global-search-pop">
-                {searchHits.length === 0 ? (
-                  <div className="small muted" style={{ padding: 10 }}>No matching records found.</div>
-                ) : (
-                  searchHits.map((hit) => (
+        <div className="global-search zb-search">
+          <span className="zb-search-icon" aria-hidden="true"><NavIcon name="search" /></span>
+          <input
+            value={globalQuery}
+            onChange={(e) => setGlobalQuery(e.target.value)}
+            placeholder="Search leads, quotes, mobile, city, challan..."
+            aria-label="Global search"
+          />
+          {globalQuery.trim() && (
+            <div className="global-search-pop">
+              {searchHits.length === 0 ? (
+                <div className="small muted" style={{ padding: 10 }}>No matching records found.</div>
+              ) : (
+                searchHits.map((hit) => (
+                  <button
+                    key={`${hit.kind}-${hit.id}`}
+                    type="button"
+                    className="gs-item"
+                    onClick={() => {
+                      setGlobalQuery('');
+                      nav(hit.to);
+                    }}
+                  >
+                    <div>
+                      <div className="strong small">{hit.title}</div>
+                      <div className="desc">{hit.subtitle}</div>
+                    </div>
+                    <span className="gs-kind">{hit.kind}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="topbar-right zb-topbar-right">
+          <span className="zb-plan-text">{profile.planName || 'Pro plan'}</span>
+          <span className="zb-org-text">{companyName || profile.name || 'Workspace'}</span>
+
+          {quickCreateItems.length > 0 && (
+            <div className="zb-pop-wrap" ref={quickAddRef}>
+              <button
+                type="button"
+                className="zb-quick-add"
+                aria-label="Quick create"
+                title="Quick create"
+                onClick={() => {
+                  setShowQuickAdd((s) => !s);
+                  setShowNotifs(false);
+                  setShowUserMenu(false);
+                }}
+              >
+                +
+              </button>
+              {showQuickAdd && (
+                <div className="zb-menu-pop" role="menu" aria-label="Quick create menu">
+                  <div className="zb-menu-head">Quick Create</div>
+                  {quickCreateItems.map((item) => (
                     <button
-                      key={`${hit.kind}-${hit.id}`}
+                      key={item.to}
                       type="button"
-                      className="gs-item"
+                      className="zb-menu-item"
+                      role="menuitem"
                       onClick={() => {
-                        setGlobalQuery('');
-                        nav(hit.to);
+                        setShowQuickAdd(false);
+                        nav(item.to);
                       }}
                     >
-                      <div>
-                        <div className="strong small">{hit.title}</div>
-                        <div className="desc">{hit.subtitle}</div>
-                      </div>
-                      <span className="gs-kind">{hit.kind}</span>
+                      <strong>+ {item.label}</strong>
+                      <small>{item.desc}</small>
                     </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="notif-wrap" ref={notifWrapRef}>
+            <button
+              type="button"
+              className="notif-btn zb-icon-btn"
+              onClick={() => {
+                setShowNotifs((s) => !s);
+                setShowQuickAdd(false);
+                setShowUserMenu(false);
+              }}
+              aria-label={`Notifications (${unreadNotifications.length} unread)`}
+              title="Notifications"
+            >
+              <NavIcon name="bell" />
+              {unreadNotifications.length > 0 && <span className="notif-dot">{unreadNotifications.length}</span>}
+            </button>
+            {showNotifs && (
+              <div className="notif-pop" role="region" aria-label="Notification centre">
+                <div className="notif-head">
+                  <span className="small strong">Notifications ({unreadNotifications.length} unread)</span>
+                  {unreadNotifications.length > 0 && (
+                    <button
+                      type="button"
+                      className="notif-clear-btn"
+                      onClick={() => void dismissAllNotifications(notifications)}
+                    >
+                      Dismiss all
+                    </button>
+                  )}
+                </div>
+                <div className="notif-tabs">
+                  {notifTabs.map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      className={`notif-tab${notifFilter === t.key ? ' active' : ''}`}
+                      onClick={() => setNotifFilter(t.key)}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                {visibleNotifications.length === 0 ? (
+                  <div className="small muted" style={{ padding: 12 }}>
+                    {unreadNotifications.length === 0 ? "You're all caught up." : 'No unread alerts in this category.'}
+                  </div>
+                ) : (
+                  visibleNotifications.map((n) => (
+                    <div key={n.id} className="notif-row">
+                      <button
+                        type="button"
+                        className="notif-item"
+                        onClick={() => {
+                          setShowNotifs(false);
+                          nav(n.to);
+                        }}
+                      >
+                        <div className="notif-title-line">
+                          <span className={`dash-dot ${n.severity === 'danger' ? 'red' : n.severity === 'warn' ? 'amber' : 'blue'}`} />
+                          <span className="strong small">{n.title}</span>
+                        </div>
+                        <div className="desc">{n.detail}</div>
+                      </button>
+                      <button
+                        type="button"
+                        className="notif-dismiss"
+                        title="Dismiss until this item changes"
+                        aria-label={`Dismiss ${n.title}`}
+                        onClick={() => void dismissNotification(n, notifications)}
+                      >
+                        ✕
+                      </button>
+                    </div>
                   ))
                 )}
               </div>
             )}
           </div>
 
-          <div className="topbar-right">
-            <span className="pill">{ready ? `${index.size.toLocaleString('en-IN')} items` : 'Loading…'}</span>
-            <span className="plan-pill">{profile.planName || 'Pro plan'}</span>
+          {admin && (
+            <button
+              type="button"
+              className="zb-icon-btn zb-hide-mobile"
+              title="Settings"
+              aria-label="Settings"
+              onClick={() => nav('/settings')}
+            >
+              <NavIcon name="settings" />
+            </button>
+          )}
 
-            <div className="notif-wrap" ref={notifWrapRef}>
-              <button
-                type="button"
-                className="notif-btn"
-                onClick={() => setShowNotifs((s) => !s)}
-                aria-label={`Notifications (${unreadNotifications.length} unread)`}
-              >
-                🔔
-                {unreadNotifications.length > 0 && <span className="notif-dot">{unreadNotifications.length}</span>}
-              </button>
-              {showNotifs && (
-                <div className="notif-pop" role="region" aria-label="Notification centre">
-                  <div className="notif-head">
-                    <span className="small strong">Notifications ({unreadNotifications.length} unread)</span>
-                    {unreadNotifications.length > 0 && (
-                      <button
-                        type="button"
-                        className="notif-clear-btn"
-                        onClick={() => void dismissAllNotifications(notifications)}
-                      >
-                        Dismiss all
-                      </button>
-                    )}
-                  </div>
-                  <div className="notif-tabs">
-                    {notifTabs.map((t) => (
-                      <button
-                        key={t.key}
-                        type="button"
-                        className={`notif-tab${notifFilter === t.key ? ' active' : ''}`}
-                        onClick={() => setNotifFilter(t.key)}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                  {visibleNotifications.length === 0 ? (
-                    <div className="small muted" style={{ padding: 12 }}>
-                      {unreadNotifications.length === 0 ? "You're all caught up." : 'No unread alerts in this category.'}
-                    </div>
-                  ) : (
-                    visibleNotifications.map((n) => (
-                      <div key={n.id} className="notif-row">
-                        <button
-                          type="button"
-                          className="notif-item"
-                          onClick={() => {
-                            setShowNotifs(false);
-                            nav(n.to);
-                          }}
-                        >
-                          <div className="notif-title-line">
-                            <span className={`dash-dot ${n.severity === 'danger' ? 'red' : n.severity === 'warn' ? 'amber' : 'blue'}`} />
-                            <span className="strong small">{n.title}</span>
-                          </div>
-                          <div className="desc">{n.detail}</div>
-                        </button>
-                        <button
-                          type="button"
-                          className="notif-dismiss"
-                          title="Dismiss until this item changes"
-                          aria-label={`Dismiss ${n.title}`}
-                          onClick={() => void dismissNotification(n, notifications)}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    ))
-                  )}
+          <div className="zb-pop-wrap" ref={userMenuRef}>
+            <button
+              type="button"
+              className="zb-avatar-btn"
+              aria-label="Account menu"
+              onClick={() => {
+                setShowUserMenu((s) => !s);
+                setShowNotifs(false);
+                setShowQuickAdd(false);
+              }}
+            >
+              {initials}
+            </button>
+            {showUserMenu && (
+              <div className="zb-menu-pop zb-user-pop" role="menu">
+                <div className="zb-user-pop-head">
+                  <strong>{userName}</strong>
+                  <small>{userRole} · {companyName || profile.name || 'Workspace'}</small>
+                  <small className="muted">{ready ? `${index.size.toLocaleString('en-IN')} price list items` : 'Loading…'}</small>
                 </div>
-              )}
-            </div>
-
-            <div className="user-chip">
-              <div className="avatar">{initials}</div>
-              <div className="user-chip-text">
-                <strong>{userName}</strong>
-                <small>{userRole}</small>
+                {admin && (
+                  <button type="button" className="zb-menu-item" onClick={() => { setShowUserMenu(false); nav('/settings'); }}>
+                    <strong>Settings</strong>
+                    <small>Company profile &amp; GST</small>
+                  </button>
+                )}
+                {admin && (
+                  <button type="button" className="zb-menu-item" onClick={() => { setShowUserMenu(false); nav('/team'); }}>
+                    <strong>Team Access</strong>
+                    <small>Invite &amp; manage roles</small>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="zb-menu-item danger"
+                  onClick={async () => {
+                    setShowUserMenu(false);
+                    await signOut();
+                    nav('/login', { replace: true });
+                  }}
+                >
+                  <strong>Sign out</strong>
+                </button>
               </div>
-            </div>
+            )}
           </div>
-        </header>
+        </div>
+      </header>
 
-        <main className="crm-main">
+      <div className="crm-shell zb-body-wrap">
+        <div className={`sb-backdrop${mobileOpen ? ' open' : ''}`} onClick={closeMobile} />
+
+        <aside className={`sidebar zb-sidebar${collapsed ? ' collapsed' : ''}${mobileOpen ? ' mobile-open' : ''}`}>
+          <nav className="sb-nav" aria-label="Main navigation">
+            <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title="Home">
+              <span className="sb-icon"><NavIcon name="home" /></span>
+              <span className="sb-label">Home</span>
+            </NavLink>
+
+            {(can('/leads') || can('/new') || can('/quotes')) && (
+              <>
+                <div className="sb-group-title">Sales</div>
+                {can('/leads') && (
+                  <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
+                    <span className="sb-icon"><NavIcon name="leads" /></span>
+                    <span className="sb-label">Leads</span>
+                    {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
+                  </NavLink>
+                )}
+                {can('/new') && (
+                  <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
+                    <span className="sb-icon"><NavIcon name="plus" /></span>
+                    <span className="sb-label">New Quote</span>
+                  </NavLink>
+                )}
+                {can('/quotes') && (
+                  <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
+                    <span className="sb-icon"><NavIcon name="quotes" /></span>
+                    <span className="sb-label">Quotations</span>
+                    {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
+                  </NavLink>
+                )}
+              </>
+            )}
+
+            <div className="sb-group-title">Operations</div>
+            {can('/payments') && (
+              <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
+                <span className="sb-icon"><NavIcon name="payments" /></span>
+                <span className="sb-label">Payments</span>
+              </NavLink>
+            )}
+            {can('/dispatch') && (
+              <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
+                <span className="sb-icon"><NavIcon name="dispatch" /></span>
+                <span className="sb-label">Dispatch</span>
+                {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
+              </NavLink>
+            )}
+            {can('/inventory') && (
+              <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
+                <span className="sb-icon"><NavIcon name="inventory" /></span>
+                <span className="sb-label">Inventory</span>
+              </NavLink>
+            )}
+            {can('/complaints') && (
+              <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
+                <span className="sb-icon"><NavIcon name="complaints" /></span>
+                <span className="sb-label">Complaints</span>
+                {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
+              </NavLink>
+            )}
+
+            {admin && (
+              <>
+                <div className="sb-group-title">Admin</div>
+                <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
+                  <span className="sb-icon"><NavIcon name="hrms" /></span>
+                  <span className="sb-label">HRMS</span>
+                </NavLink>
+                <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
+                  <span className="sb-icon"><NavIcon name="reports" /></span>
+                  <span className="sb-label">Reports</span>
+                </NavLink>
+                <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
+                  <span className="sb-icon"><NavIcon name="lists" /></span>
+                  <span className="sb-label">Price Lists</span>
+                </NavLink>
+                <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title="Team Access">
+                  <span className="sb-icon"><NavIcon name="team" /></span>
+                  <span className="sb-label">Team Access</span>
+                </NavLink>
+                <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title="Activity Log">
+                  <span className="sb-icon"><NavIcon name="activity" /></span>
+                  <span className="sb-label">Activity Log</span>
+                </NavLink>
+                <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
+                  <span className="sb-icon"><NavIcon name="settings" /></span>
+                  <span className="sb-label">Settings</span>
+                </NavLink>
+              </>
+            )}
+          </nav>
+
+          <div className="sb-footer" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <button
+              type="button"
+              className="sb-collapse-btn"
+              onClick={async () => {
+                await signOut();
+                nav('/login', { replace: true });
+              }}
+              aria-label="Sign out"
+            >
+              <span className="sb-icon"><NavIcon name="logout" /></span>
+              <span className="sb-label">Sign out</span>
+            </button>
+            <button
+              type="button"
+              className="sb-collapse-btn"
+              onClick={() => setCollapsed((c) => !c)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              <span className="sb-icon"><NavIcon name={collapsed ? 'expand' : 'collapse'} /></span>
+              <span className="sb-label">Collapse</span>
+            </button>
+          </div>
+        </aside>
+
+        <div className="crm-body">
+          <main className="crm-main">
           {salesError && (
             <div className="auth-alert err" role="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <span>{salesError}</span>
@@ -631,6 +792,7 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
             </PageErrorBoundary>
           )}
         </main>
+        </div>
       </div>
     </div>
   );

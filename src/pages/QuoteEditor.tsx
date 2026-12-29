@@ -467,7 +467,7 @@ export default function QuoteEditor() {
   const linkedLead = q.leadId ? leads.find((l) => l.id === q.leadId) : undefined;
 
   return (
-    <div className="editor" ref={editorRef}>
+    <div className="editor qe-page" ref={editorRef}>
       <div className="page-head">
         <div>
           <div className="breadcrumb">Sales &amp; Pre-Sales &gt; Quotations &gt; {isSaved ? q.number : 'New'}</div>
@@ -555,11 +555,11 @@ export default function QuoteEditor() {
         </div>
       )}
 
-      <section className="card">
-        <h2><span className="step">1</span>Party details</h2>
-        <div className="grid">
+      <section className="card qe-party-band">
+        <h2>Customer Details</h2>
+        <div className="grid qe-party-grid">
           <div className={`field party-field${showErr('partyName') ? ' has-error' : ''}`}>
-            <label>Party name *</label>
+            <label>Customer / Party name <span className="req">*</span></label>
             <input
               value={q.party.name}
               disabled={readOnly}
@@ -700,8 +700,8 @@ export default function QuoteEditor() {
         </div>
       </section>
 
-      <section className="card">
-        <h2><span className="step">2</span>Items</h2>
+      <section className="card qe-section">
+        <h2>Item Table</h2>
         {!readOnly && (
           <>
             <div className="seg" role="tablist">
@@ -993,8 +993,8 @@ export default function QuoteEditor() {
         )}
       </section>
 
-      <section className="card">
-        <h2><span className="step">3</span>Total &amp; download</h2>
+      <section className="card qe-section qe-total-section">
+        <h2>Summary &amp; Terms</h2>
         <div className="totals-wrap">
           <div className="grid one">
             <div className="two-col">
@@ -1018,17 +1018,17 @@ export default function QuoteEditor() {
             </div>
             <div className="field"><label>Terms &amp; conditions</label>
               <textarea
-                rows={3}
+                rows={4}
                 disabled={readOnly}
                 value={q.terms !== undefined ? q.terms : profile.terms}
                 onChange={(e) => set({ terms: e.target.value })}
                 placeholder="One term per line (prefilled from Settings)"
               />
             </div>
-            <div className="field"><label>Notes on quotation (optional)</label>
-              <textarea rows={2} disabled={readOnly} value={q.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="e.g. Delivery in 3 days" /></div>
+            <div className="field"><label>Customer notes (optional)</label>
+              <textarea rows={2} disabled={readOnly} value={q.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Looking forward for your business." /></div>
           </div>
-          <div className="totals">
+          <div className="totals qe-totals-card">
             <div><span>Total MRP</span><span>{inr(t.mrpTotal)}</span></div>
             <div><span>Discount</span><span className="green">− {inr(t.discount)}</span></div>
             <div><span>Net amount</span><span>{inr(t.net)}</span></div>
@@ -1044,37 +1044,40 @@ export default function QuoteEditor() {
             ) : (
               <div><span>GST 0%</span><span>{inr(0)}</span></div>
             )}
-            <div className="grand"><span>Grand total</span><span>{inr(t.grand)}</span></div>
+            <div className="grand"><span>Total ( ₹ )</span><span>{inr(t.grand)}</span></div>
           </div>
         </div>
-        <div className="actions">
-          <button className="btn primary big" onClick={onPdf}>Preview &amp; Download PDF</button>
-          {!readOnly && (
-            <button
-              className="btn"
-              onClick={async () => {
-                if (!ensureValidQuote()) return;
-                try {
-                  await save();
-                  toast('Quotation saved');
-                } catch {
-                  /* offline retry / error toast handled in save() and AppContext */
-                }
-              }}
-            >
-              Save
-            </button>
-          )}
-          {isSaved && (
-            <button className="btn" onClick={onCreateRevision}>Create revision</button>
-          )}
-          <button className="btn" onClick={onWhatsApp}>Copy for WhatsApp</button>
-          <button className="btn" onClick={onExcel}>Excel</button>
-          {!isSaved && !readOnly && q.items.length > 0 && (
-            <button className="btn ghost" onClick={() => { setQ(blankQuote(profile.defaultGst, profile.terms)); setTouched({}); setSubmitted(false); }}>Clear</button>
-          )}
-        </div>
       </section>
+      <div className="actions sticky qe-sticky-bar">
+        {!readOnly && (
+          <button
+            className="btn"
+            onClick={async () => {
+              if (!ensureValidQuote()) return;
+              try {
+                await save();
+                toast('Quotation saved');
+              } catch {
+                /* offline retry / error toast handled in save() and AppContext */
+              }
+            }}
+          >
+            Save as Draft
+          </button>
+        )}
+        <button className="btn primary" onClick={onPdf}>Preview &amp; Download PDF</button>
+        {isSaved && (
+          <button className="btn" onClick={onCreateRevision}>Create revision</button>
+        )}
+        <button className="btn" onClick={onWhatsApp}>Copy for WhatsApp</button>
+        <button className="btn" onClick={onExcel}>Excel</button>
+        {!isSaved && !readOnly && q.items.length > 0 && (
+          <button className="btn" onClick={() => { setQ(blankQuote(profile.defaultGst, profile.terms)); setTouched({}); setSubmitted(false); }}>Clear</button>
+        )}
+        <span className="qe-footer-hint small muted">
+          {q.items.filter((i) => i.kind !== 'section').length} item{q.items.filter((i) => i.kind !== 'section').length === 1 ? '' : 's'} · Grand total: <strong>{inr(t.grand)}</strong>
+        </span>
+      </div>
       {previewQuote && (
         <PdfPreviewModal quote={previewQuote} profile={profile} onClose={() => setPreviewQuote(null)} />
       )}
