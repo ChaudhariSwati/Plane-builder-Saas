@@ -207,11 +207,37 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
   const [showNotifs, setShowNotifs] = useState(false);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [openGroups, setOpenGroups] = useState<{ sales: boolean; ops: boolean; admin: boolean }>({
+    sales: true,
+    ops: true,
+    admin: true,
+  });
   const [notifFilter, setNotifFilter] = useState<'all' | WorkspaceNotification['category']>('all');
   const [clockTick, setClockTick] = useState(() => new Date().toISOString());
   const notifWrapRef = useRef<HTMLDivElement>(null);
   const quickAddRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const toggleGroup = (key: 'sales' | 'ops' | 'admin') =>
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+        const editable = (e.target as HTMLElement | null)?.isContentEditable;
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || editable) return;
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape' && document.activeElement === searchInputRef.current) {
+        setGlobalQuery('');
+        searchInputRef.current?.blur();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => setClockTick(new Date().toISOString()), 60_000);
@@ -293,6 +319,20 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
   const navLinkClass = ({ isActive }: { isActive: boolean }) => `sb-link${isActive ? ' active' : ''}`;
   const closeMobile = () => setMobileOpen(false);
   const routeAllowed = canAccessRoute(userRoleKey, location.pathname);
+  const pth = location.pathname;
+  const salesGroupActive = pth.startsWith('/leads') || pth === '/new' || pth.startsWith('/quotes');
+  const opsGroupActive =
+    pth.startsWith('/payments') ||
+    pth.startsWith('/dispatch') ||
+    pth.startsWith('/inventory') ||
+    pth.startsWith('/complaints');
+  const adminGroupActive =
+    pth.startsWith('/hrms') ||
+    pth.startsWith('/reports') ||
+    pth.startsWith('/price-lists') ||
+    pth.startsWith('/team') ||
+    pth.startsWith('/activity-log') ||
+    pth.startsWith('/settings');
   const quickCreateItems = [
     { label: 'New Quotation', to: '/new', desc: 'Create a customer quote' },
     { label: 'New Lead', to: '/leads?new=1', desc: 'Add an inquiry or visit' },
@@ -323,9 +363,10 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
         <div className="global-search zb-search">
           <span className="zb-search-icon" aria-hidden="true"><NavIcon name="search" /></span>
           <input
+            ref={searchInputRef}
             value={globalQuery}
             onChange={(e) => setGlobalQuery(e.target.value)}
-            placeholder="Search leads, quotes, mobile, city, challan..."
+            placeholder="Search leads, quotes, mobile, city ( / )"
             aria-label="Global search"
           />
           {globalQuery.trim() && (
@@ -547,87 +588,135 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
             </NavLink>
 
             {(can('/leads') || can('/new') || can('/quotes')) && (
-              <>
-                <div className="sb-group-title">Sales</div>
-                {can('/leads') && (
-                  <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
-                    <span className="sb-icon"><NavIcon name="leads" /></span>
-                    <span className="sb-label">Leads</span>
-                    {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
-                  </NavLink>
+              <div className={`zb-nav-group${salesGroupActive ? ' has-active' : ''}`}>
+                <button
+                  type="button"
+                  className="zb-group-toggle"
+                  aria-expanded={collapsed || openGroups.sales}
+                  onClick={() => toggleGroup('sales')}
+                >
+                  <span className="sb-chevron" aria-hidden="true">{openGroups.sales ? '▾' : '▸'}</span>
+                  <span className="sb-label">Sales</span>
+                </button>
+                {(collapsed || openGroups.sales) && (
+                  <div className="zb-group-items">
+                    {can('/leads') && (
+                      <div className="zb-link-row">
+                        <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
+                          <span className="sb-icon"><NavIcon name="leads" /></span>
+                          <span className="sb-label">Leads</span>
+                          {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
+                        </NavLink>
+                        {!collapsed && (
+                          <button type="button" className="zb-row-plus" title="New Lead" aria-label="New Lead" onClick={() => { closeMobile(); nav('/leads?new=1'); }}>+</button>
+                        )}
+                      </div>
+                    )}
+                    {can('/new') && (
+                      <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
+                        <span className="sb-icon"><NavIcon name="plus" /></span>
+                        <span className="sb-label">New Quote</span>
+                      </NavLink>
+                    )}
+                    {can('/quotes') && (
+                      <div className="zb-link-row">
+                        <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
+                          <span className="sb-icon"><NavIcon name="quotes" /></span>
+                          <span className="sb-label">Quotations</span>
+                          {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
+                        </NavLink>
+                        {!collapsed && (
+                          <button type="button" className="zb-row-plus" title="New Quote" aria-label="New Quote" onClick={() => { closeMobile(); nav('/new'); }}>+</button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
-                {can('/new') && (
-                  <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
-                    <span className="sb-icon"><NavIcon name="plus" /></span>
-                    <span className="sb-label">New Quote</span>
-                  </NavLink>
-                )}
-                {can('/quotes') && (
-                  <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
-                    <span className="sb-icon"><NavIcon name="quotes" /></span>
-                    <span className="sb-label">Quotations</span>
-                    {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
-                  </NavLink>
-                )}
-              </>
+              </div>
             )}
 
-            <div className="sb-group-title">Operations</div>
-            {can('/payments') && (
-              <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
-                <span className="sb-icon"><NavIcon name="payments" /></span>
-                <span className="sb-label">Payments</span>
-              </NavLink>
-            )}
-            {can('/dispatch') && (
-              <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
-                <span className="sb-icon"><NavIcon name="dispatch" /></span>
-                <span className="sb-label">Dispatch</span>
-                {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
-              </NavLink>
-            )}
-            {can('/inventory') && (
-              <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
-                <span className="sb-icon"><NavIcon name="inventory" /></span>
-                <span className="sb-label">Inventory</span>
-              </NavLink>
-            )}
-            {can('/complaints') && (
-              <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
-                <span className="sb-icon"><NavIcon name="complaints" /></span>
-                <span className="sb-label">Complaints</span>
-                {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
-              </NavLink>
-            )}
+            <div className={`zb-nav-group${opsGroupActive ? ' has-active' : ''}`}>
+              <button
+                type="button"
+                className="zb-group-toggle"
+                aria-expanded={collapsed || openGroups.ops}
+                onClick={() => toggleGroup('ops')}
+              >
+                <span className="sb-chevron" aria-hidden="true">{openGroups.ops ? '▾' : '▸'}</span>
+                <span className="sb-label">Operations</span>
+              </button>
+              {(collapsed || openGroups.ops) && (
+                <div className="zb-group-items">
+                  {can('/payments') && (
+                    <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
+                      <span className="sb-icon"><NavIcon name="payments" /></span>
+                      <span className="sb-label">Payments</span>
+                    </NavLink>
+                  )}
+                  {can('/dispatch') && (
+                    <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
+                      <span className="sb-icon"><NavIcon name="dispatch" /></span>
+                      <span className="sb-label">Dispatch</span>
+                      {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
+                    </NavLink>
+                  )}
+                  {can('/inventory') && (
+                    <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
+                      <span className="sb-icon"><NavIcon name="inventory" /></span>
+                      <span className="sb-label">Inventory</span>
+                    </NavLink>
+                  )}
+                  {can('/complaints') && (
+                    <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
+                      <span className="sb-icon"><NavIcon name="complaints" /></span>
+                      <span className="sb-label">Complaints</span>
+                      {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
+                    </NavLink>
+                  )}
+                </div>
+              )}
+            </div>
 
             {admin && (
-              <>
-                <div className="sb-group-title">Admin</div>
-                <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
-                  <span className="sb-icon"><NavIcon name="hrms" /></span>
-                  <span className="sb-label">HRMS</span>
-                </NavLink>
-                <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
-                  <span className="sb-icon"><NavIcon name="reports" /></span>
-                  <span className="sb-label">Reports</span>
-                </NavLink>
-                <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
-                  <span className="sb-icon"><NavIcon name="lists" /></span>
-                  <span className="sb-label">Price Lists</span>
-                </NavLink>
-                <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title="Team Access">
-                  <span className="sb-icon"><NavIcon name="team" /></span>
-                  <span className="sb-label">Team Access</span>
-                </NavLink>
-                <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title="Activity Log">
-                  <span className="sb-icon"><NavIcon name="activity" /></span>
-                  <span className="sb-label">Activity Log</span>
-                </NavLink>
-                <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
-                  <span className="sb-icon"><NavIcon name="settings" /></span>
-                  <span className="sb-label">Settings</span>
-                </NavLink>
-              </>
+              <div className={`zb-nav-group${adminGroupActive ? ' has-active' : ''}`}>
+                <button
+                  type="button"
+                  className="zb-group-toggle"
+                  aria-expanded={collapsed || openGroups.admin}
+                  onClick={() => toggleGroup('admin')}
+                >
+                  <span className="sb-chevron" aria-hidden="true">{openGroups.admin ? '▾' : '▸'}</span>
+                  <span className="sb-label">Admin</span>
+                </button>
+                {(collapsed || openGroups.admin) && (
+                  <div className="zb-group-items">
+                    <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
+                      <span className="sb-icon"><NavIcon name="hrms" /></span>
+                      <span className="sb-label">HRMS</span>
+                    </NavLink>
+                    <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
+                      <span className="sb-icon"><NavIcon name="reports" /></span>
+                      <span className="sb-label">Reports</span>
+                    </NavLink>
+                    <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
+                      <span className="sb-icon"><NavIcon name="lists" /></span>
+                      <span className="sb-label">Price Lists</span>
+                    </NavLink>
+                    <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title="Team Access">
+                      <span className="sb-icon"><NavIcon name="team" /></span>
+                      <span className="sb-label">Team Access</span>
+                    </NavLink>
+                    <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title="Activity Log">
+                      <span className="sb-icon"><NavIcon name="activity" /></span>
+                      <span className="sb-label">Activity Log</span>
+                    </NavLink>
+                    <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
+                      <span className="sb-icon"><NavIcon name="settings" /></span>
+                      <span className="sb-label">Settings</span>
+                    </NavLink>
+                  </div>
+                )}
+              </div>
             )}
           </nav>
 
