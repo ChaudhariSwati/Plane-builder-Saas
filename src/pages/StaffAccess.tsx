@@ -265,7 +265,7 @@ export default function StaffAccess() {
                         {m.active ? 'Active' : 'Disabled'}
                       </span>
                     </td>
-                    <td className="row-actions">
+                    <td><div className="row-actions">
                       {m.id !== profile?.id && (
                         <button
                           type="button"
@@ -275,7 +275,7 @@ export default function StaffAccess() {
                           {m.active ? 'Deactivate' : 'Reactivate'}
                         </button>
                       )}
-                    </td>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>
@@ -314,13 +314,13 @@ export default function StaffAccess() {
                       </span>
                     </td>
                     <td className="small muted nowrap">{new Date(inv.created_at).toLocaleString('en-IN')}</td>
-                    <td className="row-actions">
+                    <td><div className="row-actions">
                       {inv.status === 'pending' && (
                         <button type="button" className="btn small danger" onClick={() => void revokeInvite(inv)}>
                           Revoke
                         </button>
                       )}
-                    </td>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>

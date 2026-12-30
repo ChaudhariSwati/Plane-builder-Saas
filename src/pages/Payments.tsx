@@ -443,7 +443,7 @@ export default function Payments() {
                           {summary.status}
                         </span>
                       </td>
-                      <td className="row-actions">
+                      <td><div className="row-actions">
                         {summary.balanceDue > 0 && (
                           <>
                             <button className="btn small" onClick={() => { setQuoteId(q.id); setAmount(String(summary.balanceDue)); }}>
@@ -454,7 +454,7 @@ export default function Payments() {
                             </button>
                           </>
                         )}
-                      </td>
+                      </div></td>
                     </tr>
                   );
                 })}
@@ -526,7 +526,7 @@ export default function Payments() {
                       <td><span className="badge blue">{p.milestone}</span> <span className="small muted">{p.mode}</span></td>
                       <td className="small">{p.reference || '—'}</td>
                       <td className="r nowrap strong green">{inr(p.amount)}</td>
-                      <td className="row-actions">
+                      <td><div className="row-actions">
                         <button
                           className="btn small"
                           onClick={() => void downloadReceipt(p)}
@@ -537,7 +537,7 @@ export default function Payments() {
                             if (window.confirm(`Delete payment of ${inr(p.amount)}?`)) removePayment(p.id);
                           }}
                         >Delete</button>
-                      </td>
+                      </div></td>
                     </tr>
                   );
                 })}

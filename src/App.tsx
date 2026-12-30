@@ -16,6 +16,7 @@ import {
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
 const ActivityLog = lazy(() => import('./pages/ActivityLog'));
 const Complaints = lazy(() => import('./pages/Complaints'));
+const Customers = lazy(() => import('./pages/Customers'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Dispatch = lazy(() => import('./pages/Dispatch'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
@@ -30,6 +31,8 @@ const QuoteEditor = lazy(() => import('./pages/QuoteEditor'));
 const Quotes = lazy(() => import('./pages/Quotes'));
 const Reports = lazy(() => import('./pages/Reports'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword'));
+const SalesOrderDetail = lazy(() => import('./pages/SalesOrderDetail'));
+const SalesOrders = lazy(() => import('./pages/SalesOrders'));
 const Settings = lazy(() => import('./pages/Settings'));
 const StaffAccess = lazy(() => import('./pages/StaffAccess'));
 
@@ -185,6 +188,8 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
     index,
     profile,
     leads,
+    customers,
+    salesOrders,
     quotes,
     payments,
     inventory,
@@ -320,7 +325,12 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
   const closeMobile = () => setMobileOpen(false);
   const routeAllowed = canAccessRoute(userRoleKey, location.pathname);
   const pth = location.pathname;
-  const salesGroupActive = pth.startsWith('/leads') || pth === '/new' || pth.startsWith('/quotes');
+  const salesGroupActive =
+    pth.startsWith('/customers') ||
+    pth.startsWith('/leads') ||
+    pth === '/new' ||
+    pth.startsWith('/quotes') ||
+    pth.startsWith('/orders');
   const opsGroupActive =
     pth.startsWith('/payments') ||
     pth.startsWith('/dispatch') ||
@@ -587,7 +597,7 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
               <span className="sb-label">Home</span>
             </NavLink>
 
-            {(can('/leads') || can('/new') || can('/quotes')) && (
+            {(can('/customers') || can('/leads') || can('/new') || can('/quotes') || can('/orders')) && (
               <div className={`zb-nav-group${salesGroupActive ? ' has-active' : ''}`}>
                 <button
                   type="button"
@@ -600,6 +610,13 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                 </button>
                 {(collapsed || openGroups.sales) && (
                   <div className="zb-group-items">
+                    {can('/customers') && (
+                      <NavLink to="/customers" className={navLinkClass} onClick={closeMobile} title="Customers">
+                        <span className="sb-icon"><NavIcon name="hrms" /></span>
+                        <span className="sb-label">Customers</span>
+                        {customers.length > 0 && <span className="sb-badge">{customers.length}</span>}
+                      </NavLink>
+                    )}
                     {can('/leads') && (
                       <div className="zb-link-row">
                         <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
@@ -629,6 +646,13 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                           <button type="button" className="zb-row-plus" title="New Quote" aria-label="New Quote" onClick={() => { closeMobile(); nav('/new'); }}>+</button>
                         )}
                       </div>
+                    )}
+                    {can('/orders') && (
+                      <NavLink to="/orders" className={navLinkClass} onClick={closeMobile} title="Sales Orders">
+                        <span className="sb-icon"><NavIcon name="lists" /></span>
+                        <span className="sb-label">Sales Orders</span>
+                        {salesOrders.length > 0 && <span className="sb-badge">{salesOrders.length}</span>}
+                      </NavLink>
                     )}
                   </div>
                 )}
@@ -861,10 +885,13 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                 <Routes>
                   <Route path="/" element={<Navigate to="/dashboard" replace />} />
                   <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/customers" element={<Customers />} />
                   <Route path="/leads" element={<Leads />} />
                   <Route path="/new" element={<QuoteEditor key="new" />} />
                   <Route path="/quotes/:id" element={<QuoteEditor />} />
                   <Route path="/quotes" element={<Quotes />} />
+                  <Route path="/orders" element={<SalesOrders />} />
+                  <Route path="/orders/:id" element={<SalesOrderDetail />} />
                   <Route path="/payments" element={<Payments />} />
                   <Route path="/dispatch" element={<Dispatch />} />
                   <Route path="/inventory" element={<Inventory />} />

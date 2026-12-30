@@ -20,14 +20,20 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 export default function Quotes() {
-  const { quotes, payments, profile, removeQuote, upsertQuote, takeQuoteNumber, toast } = useApp();
+  const { quotes, salesOrders, payments, profile, removeQuote, upsertQuote, convertQuoteToOrder, takeQuoteNumber, toast } = useApp();
   const [search, setSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
   const [shareQuote, setShareQuote] = useState<Quote | null>(null);
+  const [convertingId, setConvertingId] = useState<string | null>(null);
   const nav = useNavigate();
+
+  const orderByQuoteId = useMemo(
+    () => new Map(salesOrders.map((o) => [o.quoteId, o])),
+    [salesOrders],
+  );
 
   const list = useMemo(() => {
     const s = search.trim().toLowerCase();
@@ -152,22 +158,55 @@ export default function Quotes() {
                       </td>
                       <td className="r">{itemCount}</td>
                       <td className="r nowrap strong">{inr(quoteTotals(q).grand)}</td>
-                      <td className="row-actions">
-                        <button className="btn small" onClick={() => {
-                          const setup = getCompanySetupStatus(profile);
-                          if (!setup.complete) return toast(setup.blockMessage);
-                          const errs = validateQuoteForAction(q);
-                          const firstErr = Object.values(errs)[0];
-                          if (firstErr) {
-                            return toast(`Fix quotation ${q.number || ''} before exporting PDF: ${firstErr}`);
-                          }
-                          setPreviewQuote(q);
-                        }}>PDF</button>
-                        <button className="btn small" onClick={() => setShareQuote(q)}>Share link</button>
-                        <button className="btn small" onClick={() => duplicate(q.id)}>Copy</button>
-                        <button className="btn small danger" onClick={() => {
-                          if (window.confirm(`Delete quotation ${q.number}? This cannot be undone.`)) removeQuote(q.id);
-                        }}>Delete</button>
+                      <td>
+                        <div className="row-actions">
+                          {(() => {
+                            const existingOrder = orderByQuoteId.get(q.id);
+                            if (existingOrder) {
+                              return (
+                                <Link className="btn small" to={`/orders/${existingOrder.id}`}>
+                                  {existingOrder.orderNumber}
+                                </Link>
+                              );
+                            }
+                            if (st === 'Approved') {
+                              return (
+                                <button
+                                  className="btn small primary"
+                                  disabled={convertingId === q.id}
+                                  onClick={async () => {
+                                    setConvertingId(q.id);
+                                    try {
+                                      const created = await convertQuoteToOrder(q.id);
+                                      toast(`Created ${created.orderNumber}`);
+                                      nav(`/orders/${created.id}`);
+                                    } finally {
+                                      setConvertingId(null);
+                                    }
+                                  }}
+                                >
+                                  {convertingId === q.id ? 'Converting…' : 'Convert to Order'}
+                                </button>
+                              );
+                            }
+                            return null;
+                          })()}
+                          <button className="btn small" onClick={() => {
+                            const setup = getCompanySetupStatus(profile);
+                            if (!setup.complete) return toast(setup.blockMessage);
+                            const errs = validateQuoteForAction(q);
+                            const firstErr = Object.values(errs)[0];
+                            if (firstErr) {
+                              return toast(`Fix quotation ${q.number || ''} before exporting PDF: ${firstErr}`);
+                            }
+                            setPreviewQuote(q);
+                          }}>PDF</button>
+                          <button className="btn small" onClick={() => setShareQuote(q)}>Share link</button>
+                          <button className="btn small" onClick={() => duplicate(q.id)}>Copy</button>
+                          <button className="btn small danger" onClick={() => {
+                            if (window.confirm(`Delete quotation ${q.number}? This cannot be undone.`)) removeQuote(q.id);
+                          }}>Delete</button>
+                        </div>
                       </td>
                     </tr>
                   );

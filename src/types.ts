@@ -70,6 +70,7 @@ export interface Quote {
   createdAt: string;
   updatedAt: string;
   leadId?: string;
+  customerId?: string;
   status?: QuoteStatus;
   reservedByCat?: Record<string, number>;
   revisionGroupId?: string;
@@ -273,8 +274,44 @@ export interface SiteVisit {
   completedAt?: string;
 }
 
+export interface Customer {
+  id: string;
+  name: string;
+  mobile: string;
+  gstin: string;
+  address: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SalesOrderStatus = 'Open' | 'In Progress' | 'Completed' | 'Cancelled';
+
+export interface SalesOrder {
+  id: string;
+  quoteId: string;
+  quoteNumber: string;
+  customerId?: string;
+  orderNumber: string;
+  orderDate: string; // YYYY-MM-DD
+  party: Party;
+  items: QuoteItem[];
+  gstRate: number;
+  taxType?: QuoteTaxType;
+  mrpTotal: number;
+  discountTotal: number;
+  netTotal: number;
+  taxTotal: number;
+  grandTotal: number;
+  terms?: string;
+  notes: string;
+  status: SalesOrderStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Lead {
   id: string;
+  customerId?: string;
   customerName: string;
   country?: string;
   mobileCountry?: string;

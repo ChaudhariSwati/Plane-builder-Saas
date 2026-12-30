@@ -57,7 +57,7 @@ export default function QuoteEditor() {
   const [params] = useSearchParams();
   const leadIdParam = params.get('leadId');
   const nav = useNavigate();
-  const { quotes, leads, profile, upsertQuote, upsertLead, takeQuoteNumber, toast } = useApp();
+  const { quotes, salesOrders, customers, leads, profile, upsertQuote, upsertCustomer, convertQuoteToOrder, upsertLead, takeQuoteNumber, toast } = useApp();
   const [q, setQ] = useState<Quote | null>(null);
   const [bulkDisc, setBulkDisc] = useState('');
   const [bulkDiscErr, setBulkDiscErr] = useState<string | undefined>();
@@ -66,6 +66,8 @@ export default function QuoteEditor() {
   const [submitted, setSubmitted] = useState(false);
   const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [convertingOrder, setConvertingOrder] = useState(false);
   const [partySuggestField, setPartySuggestField] = useState<'name' | 'mobile' | null>(null);
   const [sectionTitle, setSectionTitle] = useState('');
   const editorRef = useRef<HTMLDivElement>(null);
@@ -208,6 +210,10 @@ export default function QuoteEditor() {
 
   const revChain = useMemo(() => (q && isSaved ? getQuoteRevisionChain(q.id, quotes) : []), [q, isSaved, quotes]);
   const readOnly = useMemo(() => (q && isSaved ? isQuoteReadOnly(q, quotes) : false), [q, isSaved, quotes]);
+  const existingOrder = useMemo(
+    () => (q ? salesOrders.find((o) => o.quoteId === q.id) : undefined),
+    [q, salesOrders],
+  );
 
   if (!q) {
     return <div className="card center muted">{id ? 'Quotation not found.' : 'Loading…'}</div>;
@@ -223,8 +229,70 @@ export default function QuoteEditor() {
     set({ items: q.items.map((it) => (it.id === iid ? { ...it, ...patch } : it)) });
 
   function pickSavedParty(p: Party) {
-    set({ party: { name: p.name, mobile: p.mobile, address: p.address, gstin: p.gstin } });
+    const matched = customers.find(
+      (c) =>
+        c.name.trim().toLowerCase() === p.name.trim().toLowerCase() &&
+        (!c.mobile || !p.mobile || c.mobile === p.mobile),
+    );
+    set({
+      customerId: matched?.id,
+      party: { name: p.name, mobile: p.mobile, address: p.address, gstin: p.gstin },
+    });
     setPartySuggestField(null);
+  }
+
+  function pickMasterCustomer(customerId: string) {
+    if (!customerId) {
+      set({ customerId: undefined });
+      return;
+    }
+    const cust = customers.find((c) => c.id === customerId);
+    if (!cust) return;
+    set({
+      customerId: cust.id,
+      party: {
+        name: cust.name,
+        mobile: cust.mobile,
+        address: cust.address,
+        gstin: cust.gstin,
+      },
+    });
+    toast(`Loaded customer ${cust.name}`);
+  }
+
+  async function saveNewCustomerFromParty() {
+    if (!q) return;
+    const cleanName = q.party.name.trim();
+    if (!cleanName) {
+      touch('partyName');
+      return toast('Enter customer name first');
+    }
+    setSavingCustomer(true);
+    try {
+      const now = new Date().toISOString();
+      const newCust = {
+        id: uid(),
+        name: cleanName,
+        mobile: q.party.mobile.trim() ? normalizeIndianMobile(q.party.mobile) : '',
+        gstin: q.party.gstin.trim().toUpperCase(),
+        address: q.party.address.trim(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      await upsertCustomer(newCust);
+      set({
+        customerId: newCust.id,
+        party: {
+          name: newCust.name,
+          mobile: newCust.mobile,
+          gstin: newCust.gstin,
+          address: newCust.address,
+        },
+      });
+      toast(`Saved "${newCust.name}" to Customers`);
+    } finally {
+      setSavingCustomer(false);
+    }
   }
 
   function moveItem(index: number, delta: -1 | 1) {
@@ -498,8 +566,30 @@ export default function QuoteEditor() {
         </div>
         {isSaved && (
           <div className="actions" style={{ marginTop: 0 }}>
+            {existingOrder ? (
+              <button className="btn primary" onClick={() => nav(`/orders/${existingOrder.id}`)}>
+                View Order {existingOrder.orderNumber}
+              </button>
+            ) : q.status === 'Approved' ? (
+              <button
+                className="btn primary"
+                disabled={convertingOrder}
+                onClick={async () => {
+                  setConvertingOrder(true);
+                  try {
+                    const order = await convertQuoteToOrder(q.id);
+                    toast(`Created sales order ${order.orderNumber}`);
+                    nav(`/orders/${order.id}`);
+                  } finally {
+                    setConvertingOrder(false);
+                  }
+                }}
+              >
+                {convertingOrder ? 'Converting…' : 'Convert to Order'}
+              </button>
+            ) : null}
             <button className="btn" onClick={() => setShowShareModal(true)}>Share link</button>
-            <button className="btn primary" onClick={onCreateRevision}>Create revision</button>
+            <button className="btn" onClick={onCreateRevision}>Create revision</button>
             <button className="btn" onClick={() => nav('/payments')}>Payments</button>
             <button className="btn" onClick={() => nav('/dispatch')}>Dispatch</button>
             <button className="btn" onClick={() => nav('/new')}>+ New quote</button>
@@ -556,7 +646,41 @@ export default function QuoteEditor() {
       )}
 
       <section className="card qe-party-band">
-        <h2>Customer Details</h2>
+        <div className="dash-card-head" style={{ marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>Customer Details</h2>
+          {!readOnly && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {customers.length > 0 && (
+                <select
+                  aria-label="Select existing customer"
+                  style={{ width: 'auto', minWidth: 200, minHeight: 34 }}
+                  value={q.customerId ?? ''}
+                  onChange={(e) => pickMasterCustomer(e.target.value)}
+                >
+                  <option value="">Pick saved customer…</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}{c.mobile ? ` (${c.mobile})` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!q.customerId && q.party.name.trim() && (
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={savingCustomer}
+                  onClick={() => void saveNewCustomerFromParty()}
+                >
+                  {savingCustomer ? 'Saving…' : '+ Save to Customers'}
+                </button>
+              )}
+              {q.customerId && (
+                <span className="badge green">Linked customer</span>
+              )}
+            </div>
+          )}
+        </div>
         <div className="grid qe-party-grid">
           <div className={`field party-field${showErr('partyName') ? ' has-error' : ''}`}>
             <label>Customer / Party name <span className="req">*</span></label>

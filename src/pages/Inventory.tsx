@@ -382,14 +382,14 @@ export default function Inventory() {
                           <button className="btn small" onClick={() => changeStock(item, -1)}>- Out</button>
                         </div>
                       </td>
-                      <td className="row-actions">
+                      <td><div className="row-actions">
                         <button
                           className="btn small danger"
                           onClick={() => {
                             if (window.confirm(`Remove ${item.cat} from inventory?`)) removeInventoryItem(item.id);
                           }}
                         >Delete</button>
-                      </td>
+                      </div></td>
                     </tr>
                   );
                 })}

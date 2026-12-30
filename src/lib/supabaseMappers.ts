@@ -7,6 +7,7 @@ import type {
   Complaint,
   ComplaintPriority,
   ComplaintStatus,
+  Customer,
   DispatchLine,
   DispatchRecord,
   DispatchStatus,
@@ -31,6 +32,8 @@ import type {
   QuoteItem,
   QuoteStatus,
   QuoteTaxType,
+  SalesOrder,
+  SalesOrderStatus,
   SiteVisit,
 } from '../types';
 
@@ -38,6 +41,7 @@ export interface LeadDbRow {
   id: string;
   company_id: string;
   created_by: string | null;
+  customer_id?: string | null;
   customer_name: string;
   country: string;
   mobile_country: string;
@@ -83,6 +87,7 @@ export interface QuoteDbRow {
   terms: string | null;
   notes: string;
   lead_id: string | null;
+  customer_id?: string | null;
   status: string;
   reserved_by_cat: Record<string, number> | null;
   revision_group_id: string | null;
@@ -118,7 +123,7 @@ export interface QuoteItemDbRow {
 }
 
 export function leadToRow(lead: Lead, companyId: string, userId: string): LeadDbRow {
-  return {
+  const row: LeadDbRow = {
     id: lead.id,
     company_id: companyId,
     created_by: userId,
@@ -144,10 +149,12 @@ export function leadToRow(lead: Lead, companyId: string, userId: string): LeadDb
     created_at: lead.createdAt || new Date().toISOString(),
     updated_at: lead.updatedAt || new Date().toISOString(),
   };
+  if (lead.customerId) row.customer_id = lead.customerId;
+  return row;
 }
 
 export function rowToLead(row: LeadDbRow): Lead {
-  return {
+  const lead: Lead = {
     id: row.id,
     customerName: row.customer_name ?? '',
     country: row.country || undefined,
@@ -171,11 +178,13 @@ export function rowToLead(row: LeadDbRow): Lead {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  if (row.customer_id) lead.customerId = row.customer_id;
+  return lead;
 }
 
 export function quoteToRow(quote: Quote, companyId: string, userId: string, companyGstin?: string): QuoteDbRow {
   const totals = quoteTaxBreakdown(quote, companyGstin);
-  return {
+  const row: QuoteDbRow = {
     id: quote.id,
     company_id: companyId,
     created_by: userId,
@@ -206,6 +215,8 @@ export function quoteToRow(quote: Quote, companyId: string, userId: string, comp
     created_at: quote.createdAt || new Date().toISOString(),
     updated_at: quote.updatedAt || new Date().toISOString(),
   };
+  if (quote.customerId) row.customer_id = quote.customerId;
+  return row;
 }
 
 export function quoteItemsToRows(quote: Quote, companyId: string, userId: string): QuoteItemDbRow[] {
@@ -274,12 +285,199 @@ export function rowToQuote(row: QuoteDbRow, itemRows: QuoteItemDbRow[]): Quote {
     parentQuoteId: row.parent_quote_id || undefined,
     supersededByQuoteId: row.superseded_by_quote_id || undefined,
   };
+  if (row.customer_id) mapped.customerId = row.customer_id;
   if (row.customer_response_status === 'accepted' || row.customer_response_status === 'rejected') {
     mapped.customerResponseStatus = row.customer_response_status;
   }
   if (row.customer_response_note) mapped.customerResponseNote = row.customer_response_note;
   if (row.customer_responded_at) mapped.customerRespondedAt = row.customer_responded_at;
   return mapped;
+}
+
+/* ---------- Customer Master ---------- */
+export interface CustomerDbRow {
+  id: string;
+  company_id: string;
+  created_by: string | null;
+  name: string;
+  mobile: string;
+  gstin: string;
+  address: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function customerToRow(c: Customer, companyId: string, userId: string): CustomerDbRow {
+  return {
+    id: c.id,
+    company_id: companyId,
+    created_by: userId,
+    name: c.name.trim(),
+    mobile: c.mobile.trim(),
+    gstin: c.gstin.trim().toUpperCase(),
+    address: c.address.trim(),
+    created_at: c.createdAt || new Date().toISOString(),
+    updated_at: c.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function rowToCustomer(row: CustomerDbRow): Customer {
+  return {
+    id: row.id,
+    name: row.name ?? '',
+    mobile: row.mobile ?? '',
+    gstin: row.gstin ?? '',
+    address: row.address ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/* ---------- Sales Orders (immutable snapshot from Approved quote) ---------- */
+export interface SalesOrderDbRow {
+  id: string;
+  company_id: string;
+  created_by: string | null;
+  quote_id: string;
+  quote_number: string;
+  customer_id: string | null;
+  order_number: string;
+  order_date: string;
+  party_name: string;
+  party_mobile: string;
+  party_address: string;
+  party_gstin: string;
+  items: QuoteItem[];
+  gst_rate: number;
+  tax_type: string | null;
+  mrp_total: number;
+  discount_total: number;
+  net_total: number;
+  tax_total: number;
+  grand_total: number;
+  terms: string | null;
+  notes: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Builds an immutable SalesOrder snapshot from an Approved quote. */
+export function buildSalesOrderFromQuote(
+  quote: Quote,
+  params: { id: string; orderNumber: string; orderDate: string; companyGstin?: string; nowISO?: string },
+): SalesOrder {
+  const totals = quoteTaxBreakdown(quote, params.companyGstin);
+  const now = params.nowISO ?? new Date().toISOString();
+  const snapshotItems: QuoteItem[] = (quote.items ?? []).map((it) => ({ ...it }));
+  const order: SalesOrder = {
+    id: params.id,
+    quoteId: quote.id,
+    quoteNumber: quote.number ?? '',
+    orderNumber: params.orderNumber,
+    orderDate: params.orderDate,
+    party: {
+      name: quote.party?.name ?? '',
+      mobile: quote.party?.mobile ?? '',
+      address: quote.party?.address ?? '',
+      gstin: quote.party?.gstin ?? '',
+    },
+    items: snapshotItems,
+    gstRate: Number(quote.gstRate ?? 0),
+    taxType: quote.taxType ?? totals.taxType,
+    mrpTotal: totals.mrpTotal,
+    discountTotal: totals.discount,
+    netTotal: totals.net,
+    taxTotal: totals.gst,
+    grandTotal: totals.grand,
+    terms: quote.terms,
+    notes: quote.notes ?? '',
+    status: 'Open',
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (quote.customerId) order.customerId = quote.customerId;
+  return order;
+}
+
+export function salesOrderToRow(order: SalesOrder, companyId: string, userId: string): SalesOrderDbRow {
+  return {
+    id: order.id,
+    company_id: companyId,
+    created_by: userId,
+    quote_id: order.quoteId,
+    quote_number: order.quoteNumber ?? '',
+    customer_id: order.customerId ?? null,
+    order_number: order.orderNumber ?? '',
+    order_date: order.orderDate,
+    party_name: order.party?.name ?? '',
+    party_mobile: order.party?.mobile ?? '',
+    party_address: order.party?.address ?? '',
+    party_gstin: order.party?.gstin ?? '',
+    items: (order.items ?? []).map((it) => ({ ...it })),
+    gst_rate: Number(order.gstRate ?? 0),
+    tax_type: order.taxType ?? null,
+    mrp_total: Number(order.mrpTotal ?? 0),
+    discount_total: Number(order.discountTotal ?? 0),
+    net_total: Number(order.netTotal ?? 0),
+    tax_total: Number(order.taxTotal ?? 0),
+    grand_total: Number(order.grandTotal ?? 0),
+    terms: order.terms ?? null,
+    notes: order.notes ?? '',
+    status: order.status ?? 'Open',
+    created_at: order.createdAt || new Date().toISOString(),
+    updated_at: order.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function rowToSalesOrder(row: SalesOrderDbRow): SalesOrder {
+  const order: SalesOrder = {
+    id: row.id,
+    quoteId: row.quote_id,
+    quoteNumber: row.quote_number ?? '',
+    orderNumber: row.order_number ?? '',
+    orderDate: row.order_date,
+    party: {
+      name: row.party_name ?? '',
+      mobile: row.party_mobile ?? '',
+      address: row.party_address ?? '',
+      gstin: row.party_gstin ?? '',
+    },
+    items: Array.isArray(row.items) ? row.items.map((it) => ({ ...it })) : [],
+    gstRate: Number(row.gst_rate ?? 0),
+    taxType: (row.tax_type as QuoteTaxType | null) || undefined,
+    mrpTotal: Number(row.mrp_total ?? 0),
+    discountTotal: Number(row.discount_total ?? 0),
+    netTotal: Number(row.net_total ?? 0),
+    taxTotal: Number(row.tax_total ?? 0),
+    grandTotal: Number(row.grand_total ?? 0),
+    terms: row.terms ?? undefined,
+    notes: row.notes ?? '',
+    status: (row.status || 'Open') as SalesOrderStatus,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (row.customer_id) order.customerId = row.customer_id;
+  return order;
+}
+
+export function computeNextOrderNumber(
+  existingNumbers: readonly string[],
+  prefix = 'SO-',
+  fallbackNextNo = 1,
+): string {
+  const cleanPrefix = prefix || 'SO-';
+  const escaped = cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${escaped}(\\d+)$`, 'i');
+  let maxNo = Math.max(0, Math.floor(fallbackNextNo) - 1);
+  for (const raw of existingNumbers) {
+    const m = re.exec((raw || '').trim());
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNo) maxNo = n;
+    }
+  }
+  return `${cleanPrefix}${String(maxNo + 1).padStart(4, '0')}`;
 }
 
 /** Computes the next sequential quote number (e.g. Q-0001) avoiding collisions with existing numbers. */

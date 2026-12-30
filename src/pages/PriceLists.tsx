@@ -332,7 +332,7 @@ export default function PriceLists() {
                     />
                   </td>
                   <td><label className="switch"><input type="checkbox" checked={l.enabled} onChange={(e) => updateList(l.id, { enabled: e.target.checked })} /><span /></label></td>
-                  <td className="row-actions">
+                  <td><div className="row-actions">
                     <button className="btn small" onClick={async () => {
                       const listRows = getListRows(l.id);
                       const dCheck = validatePercent(l.defaultDiscount, 'Default discount', { required: true });
@@ -345,7 +345,7 @@ export default function PriceLists() {
                     <button className="btn small danger" onClick={() => {
                       if (window.confirm(`Remove ${l.brand} – ${l.name} from this computer? Built-in lists come back on the next reload.`)) removeList(l.id);
                     }}>Remove</button>
-                  </td>
+                  </div></td>
                 </tr>
               ))}
             </tbody>

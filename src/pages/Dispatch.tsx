@@ -669,7 +669,7 @@ export default function Dispatch() {
                         <span className={`badge ${STATUS_COLOR[d.status]}`}>{d.status}</span>
                         {d.stockDeducted && <div className="small green">Stock deducted</div>}
                       </td>
-                      <td className="row-actions">
+                      <td><div className="row-actions">
                         {nextSt && (
                           <button className="btn small" onClick={() => void advanceStatus(d)}>
                             → {nextSt}
@@ -683,7 +683,7 @@ export default function Dispatch() {
                             if (window.confirm(`Delete dispatch ${d.challanNo}?`)) removeDispatch(d.id);
                           }}
                         >Delete</button>
-                      </td>
+                      </div></td>
                     </tr>
                   );
                 })}

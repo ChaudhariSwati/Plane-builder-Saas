@@ -694,7 +694,7 @@ export default function Hrms() {
                             )}
                           </td>
                           {isAdmin && (
-                            <td className="row-actions">
+                            <td><div className="row-actions">
                               <button type="button" className="btn small" onClick={() => startEdit(emp)}>Edit</button>
                               <button
                                 type="button"
@@ -705,7 +705,7 @@ export default function Hrms() {
                               >
                                 Delete
                               </button>
-                            </td>
+                            </div></td>
                           )}
                         </tr>
                       );
@@ -1203,9 +1203,9 @@ export default function Hrms() {
                           <td className="nowrap">{showDate(h.date)}</td>
                           <td className="strong">{h.name}</td>
                           {isAdmin && (
-                            <td className="row-actions">
+                            <td><div className="row-actions">
                               <button type="button" className="btn small danger" onClick={() => void removeHoliday(h.id)}>Delete</button>
-                            </td>
+                            </div></td>
                           )}
                         </tr>
                       ))}
@@ -1250,7 +1250,7 @@ export default function Hrms() {
                             {r.status}
                           </span>
                         </td>
-                        <td className="row-actions">
+                        <td><div className="row-actions">
                           {isAdmin && r.status === 'Pending' && (
                             <>
                               <button type="button" className="btn small" onClick={() => void decideLeave(r, 'Approved')}>Approve</button>
@@ -1260,7 +1260,7 @@ export default function Hrms() {
                           {(isAdmin || r.status === 'Pending') && (
                             <button type="button" className="btn small danger" onClick={() => void removeLeaveRequest(r.id)}>Delete</button>
                           )}
-                        </td>
+                        </div></td>
                       </tr>
                     ))}
                   </tbody>

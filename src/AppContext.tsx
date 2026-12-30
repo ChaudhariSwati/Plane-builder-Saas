@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import type {
   CompanyProfile,
   Complaint,
+  Customer,
   DispatchLine,
   DispatchRecord,
   Employee,
@@ -15,12 +16,14 @@ import type {
   PriceListMeta,
   PriceRow,
   Quote,
+  SalesOrder,
   AttendanceRecord,
 } from './types';
 import { useOptionalAuth } from './AuthContext';
 import * as db from './services/storage';
 import { PriceIndex } from './lib/pricing';
-import { catKey, uid } from './lib/format';
+import { catKey, todayISO, uid } from './lib/format';
+import { buildSalesOrderFromQuote } from './lib/supabaseMappers';
 import { pruneDismissedNotifications, reconcileQuoteStockReservation, type WorkspaceNotification } from './lib/operations';
 
 interface Manifest {
@@ -73,6 +76,8 @@ interface AppState {
   lists: PriceListMeta[];
   index: PriceIndex;
   quotes: Quote[];
+  customers: Customer[];
+  salesOrders: SalesOrder[];
   leads: Lead[];
   payments: PaymentRecord[];
   inventory: InventoryItem[];
@@ -95,6 +100,9 @@ interface AppState {
   upsertQuote: (q: Quote) => Promise<void>;
   removeQuote: (id: string) => Promise<void>;
   takeQuoteNumber: () => Promise<string>;
+  upsertCustomer: (c: Customer) => Promise<void>;
+  upsertSalesOrder: (o: SalesOrder) => Promise<void>;
+  convertQuoteToOrder: (quoteId: string) => Promise<SalesOrder>;
   upsertLead: (l: Lead) => Promise<void>;
   removeLead: (id: string) => Promise<void>;
   upsertPayment: (p: PaymentRecord) => Promise<void>;
@@ -168,6 +176,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lists, setLists] = useState<PriceListMeta[]>([]);
   const [rowsById, setRowsById] = useState<Record<string, PriceRow[]>>({});
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
@@ -207,6 +217,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ]);
 
     let qs: Quote[] = [];
+    let custs: Customer[] = [];
+    let orders: SalesOrder[] = [];
     let ls: Lead[] = [];
     let pays: PaymentRecord[] = [];
     let disps: DispatchRecord[] = [];
@@ -221,8 +233,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSalesLoading(true);
       setSalesError('');
       try {
-        [qs, ls, pays, disps, inv, movs, comps, emps, atts, leaves, hols] = await Promise.all([
+        [qs, custs, orders, ls, pays, disps, inv, movs, comps, emps, atts, leaves, hols] = await Promise.all([
           db.loadQuotes(),
+          db.loadCustomers(),
+          db.loadSalesOrders(),
           db.loadLeads(),
           db.loadPayments(),
           db.loadDispatches(),
@@ -328,6 +342,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setLists(current);
     setRowsById(rows);
     setQuotes(qs);
+    setCustomers(custs);
+    setSalesOrders(orders);
     setLeads(ls);
     setPayments(pays);
     setInventory(inv);
@@ -604,6 +620,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lists,
     index,
     quotes,
+    customers,
+    salesOrders,
     leads,
     payments,
     inventory,
@@ -727,6 +745,79 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
     },
     takeQuoteNumber,
+    upsertCustomer: async (c) => {
+      const existing = customers.find((x) => x.id === c.id);
+      try {
+        await db.saveCustomer(c);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save customer.';
+        setSalesError(msg);
+        toast(msg);
+        throw err;
+      }
+      setSalesError('');
+      setCustomers((prev) =>
+        [c, ...prev.filter((x) => x.id !== c.id)].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      void auth?.logActivity(
+        existing ? 'customer.updated' : 'customer.created',
+        'customer',
+        c.id,
+        { name: c.name, mobile: c.mobile },
+      );
+    },
+    upsertSalesOrder: async (o) => {
+      const existing = salesOrders.find((x) => x.id === o.id);
+      try {
+        await db.saveSalesOrder(o);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save sales order.';
+        setSalesError(msg);
+        toast(msg);
+        throw err;
+      }
+      setSalesError('');
+      setSalesOrders((prev) => sortByCreatedDesc([o, ...prev.filter((x) => x.id !== o.id)]));
+      void auth?.logActivity(
+        existing ? 'order.updated' : 'order.created',
+        'sales_order',
+        o.orderNumber || o.id,
+        { quote: o.quoteNumber, status: o.status },
+      );
+    },
+    convertQuoteToOrder: async (quoteId) => {
+      const quote = quotes.find((q) => q.id === quoteId);
+      if (!quote) throw new Error('Quotation not found.');
+      if (quote.status !== 'Approved') {
+        throw new Error('Only Approved quotations can be converted to a sales order.');
+      }
+      if (salesOrders.some((o) => o.quoteId === quote.id)) {
+        throw new Error('This quotation has already been converted to a sales order.');
+      }
+      const orderNumber = await db.nextOrderNumberFromSupabase('SO-', 1);
+      const order = buildSalesOrderFromQuote(quote, {
+        id: uid(),
+        orderNumber,
+        orderDate: todayISO(),
+        companyGstin: profile.gstin,
+      });
+      try {
+        await db.saveSalesOrder(order);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to convert quotation to order.';
+        setSalesError(msg);
+        toast(msg);
+        throw err;
+      }
+      setSalesError('');
+      setSalesOrders((prev) => sortByCreatedDesc([order, ...prev]));
+      void auth?.logActivity('order.created', 'sales_order', order.orderNumber, {
+        quote_id: quote.id,
+        quote_number: quote.number,
+        grand_total: order.grandTotal,
+      });
+      return order;
+    },
     upsertLead: async (l) => {
       const existed = leads.some((x) => x.id === l.id);
       try {

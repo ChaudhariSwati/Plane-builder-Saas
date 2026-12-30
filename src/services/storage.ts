@@ -9,6 +9,7 @@
 import type {
   CompanyProfile,
   Complaint,
+  Customer,
   DispatchRecord,
   Employee,
   AttendanceRecord,
@@ -23,6 +24,7 @@ import type {
   PublicQuotePayload,
   Quote,
   QuoteShareLink,
+  SalesOrder,
 } from '../types';
 import { assertValidLeadContact } from '../lib/leadValidation';
 import { buildCompanyShareSnapshot, generateShareToken } from '../lib/quoteShare';
@@ -32,7 +34,9 @@ import {
   complaintToRow,
   computeNextComplaintNumber,
   computeNextDispatchNumber,
+  computeNextOrderNumber,
   computeNextQuoteNumber,
+  customerToRow,
   dispatchItemsToRows,
   dispatchToRow,
   employeeToRow,
@@ -46,6 +50,7 @@ import {
   quoteToRow,
   rowToAttendance,
   rowToComplaint,
+  rowToCustomer,
   rowToDispatch,
   rowToEmployee,
   rowToHoliday,
@@ -55,8 +60,11 @@ import {
   rowToMovement,
   rowToPayment,
   rowToQuote,
+  rowToSalesOrder,
+  salesOrderToRow,
   type AttendanceDbRow,
   type ComplaintDbRow,
+  type CustomerDbRow,
   type DispatchDbRow,
   type DispatchItemDbRow,
   type EmployeeDbRow,
@@ -68,6 +76,7 @@ import {
   type PaymentDbRow,
   type QuoteDbRow,
   type QuoteItemDbRow,
+  type SalesOrderDbRow,
 } from '../lib/supabaseMappers';
 const DB_NAME = 'quotedesk';
 const DB_VERSION = 3;
@@ -1360,4 +1369,67 @@ export async function submitPublicQuoteResponse(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Unable to reach quotation server.' };
   }
+}
+
+/* ---------- Customer Master (Supabase: customers) ---------- */
+export async function loadCustomers(): Promise<Customer[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('customers')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('name', { ascending: true });
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return [];
+    throw formatSupabaseError(error, 'Failed to load customers.');
+  }
+  return ((data as CustomerDbRow[]) ?? []).map(rowToCustomer);
+}
+
+export async function saveCustomer(c: Customer): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = customerToRow(c, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('customers').upsert(row, { onConflict: 'id' });
+  if (error) throw formatSupabaseError(error, 'Failed to save customer.');
+}
+
+/* ---------- Sales Orders (Supabase: sales_orders) ---------- */
+export async function loadSalesOrders(): Promise<SalesOrder[]> {
+  const ctx = await requireSupabaseCtx();
+  const { data, error } = await supabase!
+    .from('sales_orders')
+    .select('*')
+    .eq('company_id', ctx.companyId)
+    .order('created_at', { ascending: false });
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return [];
+    throw formatSupabaseError(error, 'Failed to load sales orders.');
+  }
+  return ((data as SalesOrderDbRow[]) ?? []).map(rowToSalesOrder);
+}
+
+export async function saveSalesOrder(order: SalesOrder): Promise<void> {
+  const ctx = await requireSupabaseCtx();
+  const row = salesOrderToRow(order, ctx.companyId, ctx.userId);
+  const { error } = await supabase!.from('sales_orders').upsert(row, { onConflict: 'id' });
+  if (error) {
+    if (error.code === '23505') {
+      throw new Error('This quotation has already been converted to a sales order.');
+    }
+    throw formatSupabaseError(error, 'Failed to save sales order.');
+  }
+}
+
+export async function nextOrderNumberFromSupabase(prefix = 'SO-', fallbackNextNo = 1): Promise<string> {
+  const ctx = await requireSupabaseCtx();
+  const rpcRes = await supabase!.rpc('next_order_number', { p_prefix: prefix });
+  if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.trim()) {
+    return rpcRes.data.trim();
+  }
+  const { data } = await supabase!
+    .from('sales_orders')
+    .select('order_number')
+    .eq('company_id', ctx.companyId);
+  const existing = ((data as Array<{ order_number: string }>) ?? []).map((r) => r.order_number);
+  return computeNextOrderNumber(existing, prefix, fallbackNextNo);
 }

@@ -459,7 +459,7 @@ export default function Complaints() {
                         </div>
                       </td>
                       <td><span className={`badge ${STATUS_COLOR[c.status]}`}>{c.status}</span></td>
-                      <td className="row-actions">
+                      <td><div className="row-actions">
                         <button className="btn small" onClick={() => void copyCustomerUpdate(c)}>Copy Update</button>
                         <button className="btn small" onClick={() => loadEdit(c)}>Manage</button>
                         <button
@@ -468,7 +468,7 @@ export default function Complaints() {
                             if (window.confirm(`Delete ticket ${c.ticketNo}?`)) removeComplaint(c.id);
                           }}
                         >Delete</button>
-                      </td>
+                      </div></td>
                     </tr>
                   );
                 })}

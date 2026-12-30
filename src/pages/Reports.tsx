@@ -450,14 +450,14 @@ export default function Reports() {
                     <td className="r nowrap">{inr(row.summary.orderTotal)}</td>
                     <td className="r nowrap green">{inr(row.summary.totalPaid)}</td>
                     <td className="r nowrap strong">{inr(row.summary.balanceDue)}</td>
-                    <td className="row-actions">
+                    <td><div className="row-actions">
                       <button type="button" className="btn small" onClick={() => void sendReminder(row)}>
                         Send reminder
                       </button>
                       <Link className="btn small" to={`/payments?quoteId=${row.quote.id}`}>
                         Record
                       </Link>
-                    </td>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>

@@ -64,8 +64,8 @@ export const ADMIN_ONLY_PREFIXES = [
 
 const ROLE_ROUTE_ALLOWLIST: Record<AppRole, readonly string[]> = {
   admin: ['*'],
-  sales: ['/dashboard', '/leads', '/new', '/quotes', '/payments'],
-  store: ['/dashboard', '/inventory', '/dispatch'],
+  sales: ['/dashboard', '/customers', '/leads', '/new', '/quotes', '/orders', '/payments'],
+  store: ['/dashboard', '/orders', '/inventory', '/dispatch'],
   technician: ['/dashboard', '/complaints'],
 };
 
