@@ -637,20 +637,19 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                         )}
                       </div>
                     )}
-                    {can('/new') && (
-                      <NavLink to="/new" className={navLinkClass} onClick={closeMobile} title="New Quote">
-                        <span className="sb-icon"><NavIcon name="plus" /></span>
-                        <span className="sb-label">New Quote</span>
-                      </NavLink>
-                    )}
                     {can('/quotes') && (
                       <div className="zb-link-row">
-                        <NavLink to="/quotes" className={navLinkClass} onClick={closeMobile} title="Quotations">
+                        <NavLink
+                          to="/quotes"
+                          className={({ isActive }) => `sb-link${isActive || pth === '/new' ? ' active' : ''}`}
+                          onClick={closeMobile}
+                          title="Quotations"
+                        >
                           <span className="sb-icon"><NavIcon name="quotes" /></span>
                           <span className="sb-label">Quotations</span>
                           {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
                         </NavLink>
-                        {!collapsed && (
+                        {!collapsed && can('/new') && (
                           <button type="button" className="zb-row-plus" title="New Quote" aria-label="New Quote" onClick={() => { closeMobile(); nav('/new'); }}>+</button>
                         )}
                       </div>

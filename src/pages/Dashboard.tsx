@@ -99,6 +99,12 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
 
   const empName = (id?: string) => employees.find((e) => e.id === id)?.name || 'Unassigned';
   const greetingName = auth?.profile?.full_name || auth?.profile?.email || profile.name || 'User';
+  const greetingInitials = greetingName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s) => s[0]?.toUpperCase() ?? '')
+    .join('') || 'PB';
   const companyTitle = auth?.company?.name || profile.name || 'Panel Builder Workspace';
 
   const { dueFollowUps, pendingPayments, totalPendingAmount, lowStock } = useMemo(
@@ -216,7 +222,7 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
         <div className="zb-hero" style={{ paddingBottom: 18 }}>
           <div className="zb-hero-top">
             <div className="zb-hero-id">
-              <div className="zb-hero-icon" aria-hidden="true">⌂</div>
+              <div className="zb-hero-icon zb-hero-avatar" aria-hidden="true">{greetingInitials}</div>
               <div>
                 <h1>Hello, {greetingName}</h1>
                 <p className="muted small" style={{ margin: '2px 0 0' }}>Getting Started · {companyTitle}</p>
