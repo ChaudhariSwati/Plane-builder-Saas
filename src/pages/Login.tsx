@@ -5,21 +5,39 @@ import { FieldError } from '../components/FieldError';
 import { safeRedirectPath } from '../lib/auth';
 import { normalizeEmail, validateEmail, validateText } from '../lib/validation';
 
-function SunburstMark() {
-  const rays = Array.from({ length: 16 }, (_, i) => i * 22.5);
+function SingleLineDiagram() {
+  const feeders = [64, 154, 244, 334];
   return (
-    <svg width="44" height="44" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-      {rays.map((angle) => (
-        <rect
-          key={angle}
-          x="22.3"
-          y="3"
-          width="3.4"
-          height="14"
-          rx="1.7"
-          fill="#ea580c"
-          transform={`rotate(${angle} 24 24)`}
-        />
+    <svg
+      className="login-sld-svg"
+      viewBox="0 0 398 188"
+      fill="none"
+      aria-hidden="true"
+    >
+      {/* Incoming feeder & main breaker */}
+      <line x1="199" y1="8" x2="199" y2="30" stroke="#7b93b8" strokeWidth="3.2" strokeLinecap="round" />
+      <line x1="184" y1="36" x2="199" y2="66" stroke="#7b93b8" strokeWidth="3.2" strokeLinecap="round" />
+      <line x1="199" y1="66" x2="199" y2="86" stroke="#7b93b8" strokeWidth="3.2" strokeLinecap="round" />
+
+      {/* Horizontal copper busbar */}
+      <rect x="16" y="84" width="366" height="8" rx="1.5" fill="#d97f45" />
+
+      {/* Four outgoing feeders & load boxes */}
+      {feeders.map((cx) => (
+        <g key={cx}>
+          <line x1={cx} y1="92" x2={cx} y2="112" stroke="#7b93b8" strokeWidth="3" strokeLinecap="round" />
+          <line x1={cx - 12} y1="116" x2={cx} y2="146" stroke="#7b93b8" strokeWidth="3" strokeLinecap="round" />
+          <line x1={cx} y1="146" x2={cx} y2="160" stroke="#7b93b8" strokeWidth="3" strokeLinecap="round" />
+          <rect
+            x={cx - 28}
+            y="160"
+            width="56"
+            height="22"
+            rx="4"
+            stroke="#7b93b8"
+            strokeWidth="2.8"
+          />
+        </g>
       ))}
     </svg>
   );
@@ -70,33 +88,28 @@ export default function Login() {
   return (
     <div className="login-split-shell">
       <div className="login-split-card">
-        {/* Left glowing brand panel */}
+        {/* Left navy electrical brand panel */}
         <aside className="login-visual-panel" aria-hidden="true">
-          <div className="login-visual-pillars" />
-          <div className="login-visual-ribs" />
+          <div className="login-brand-row">
+            <span className="login-brand-mark">P</span>
+            <strong>Panel Builder</strong>
+          </div>
+
           <div className="login-visual-copy">
-            <h2>
-              Convert your ideas
-              <br />
-              into successful
-              <br />
-              business.
-            </h2>
+            <h2>From quotation to dispatch, in one place.</h2>
+            <p>Quotes, orders, stock and payments for electrical panel makers.</p>
+          </div>
+
+          <div className="login-sld-wrap">
+            <SingleLineDiagram />
           </div>
         </aside>
 
         {/* Right sign-in form panel */}
         <main className="login-form-panel">
           <div className="login-form-inner">
-            <div className="login-sun-mark">
-              <SunburstMark />
-            </div>
-
             <h1>Sign in</h1>
-            <p className="login-subtitle">
-              Welcome to Panel Builder — Let&apos;s get started
-            </p>
-            <div className="login-divider" />
+            <p className="login-subtitle">Use your company account to continue.</p>
 
             {!isConfigured && (
               <div className="auth-alert warn">
