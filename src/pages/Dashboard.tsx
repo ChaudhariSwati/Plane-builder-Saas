@@ -3,25 +3,60 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../AppContext';
 import {
   AnimatedNumber,
-  CashflowPipelineChart,
+  CollectionGauge,
+  QuotedVsCollectedChart,
+  type MonthlyQuotedCollectedPoint,
 } from '../components/DashboardCharts';
 import { inr, showDate, todayISO } from '../lib/format';
-import { computeDailyAttendanceStats } from '../lib/hrms';
 import {
   availableStock,
-  buildDashboardAnalytics,
   buildDashboardData,
   getCompanySetupStatus,
-  getQuotePaymentDueDate,
+  getLatestRevisionQuotes,
   markFollowUpDone,
-  quoteOverdueDays,
 } from '../lib/operations';
+import { quoteTotals } from '../lib/pricing';
 import { useOptionalAuth } from '../AuthContext';
 
 type DashTab = 'dashboard' | 'getting-started' | 'updates';
 
 interface DashboardProps {
   section?: DashTab;
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function buildSixMonthTrend(
+  today: string,
+  quotes: ReturnType<typeof useApp>['quotes'],
+  payments: ReturnType<typeof useApp>['payments'],
+): MonthlyQuotedCollectedPoint[] {
+  const [y, m] = today.slice(0, 7).split('-').map(Number);
+  const buckets: MonthlyQuotedCollectedPoint[] = [];
+  const byKey = new Map<string, MonthlyQuotedCollectedPoint>();
+
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const d = new Date(Date.UTC(y, (m - 1) - offset, 1));
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const pt: MonthlyQuotedCollectedPoint = {
+      monthKey: key,
+      label: MONTH_SHORT[d.getUTCMonth()],
+      quoted: 0,
+      collected: 0,
+    };
+    buckets.push(pt);
+    byKey.set(key, pt);
+  }
+
+  for (const q of getLatestRevisionQuotes(quotes)) {
+    const b = byKey.get(q.date.slice(0, 7));
+    if (b) b.quoted += quoteTotals(q).grand;
+  }
+  for (const p of payments) {
+    const b = byKey.get(p.date.slice(0, 7));
+    if (b) b.collected += p.amount;
+  }
+  return buckets;
 }
 
 export default function Dashboard({ section = 'getting-started' }: DashboardProps) {
@@ -31,13 +66,12 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
     index,
     leads,
     quotes,
+    salesOrders,
+    dispatches,
     payments,
     inventory,
     complaints,
     employees,
-    attendance,
-    leaveRequests,
-    holidays,
     upsertLead,
     toast,
   } = useApp();
@@ -67,39 +101,56 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
   const greetingName = auth?.profile?.full_name || auth?.profile?.email || profile.name || 'User';
   const companyTitle = auth?.company?.name || profile.name || 'Panel Builder Workspace';
 
-  const { dueFollowUps, pendingPayments, totalPendingAmount, lowStock, openComplaints } = useMemo(
+  const { dueFollowUps, pendingPayments, totalPendingAmount, lowStock } = useMemo(
     () => buildDashboardData({ leads, quotes, payments, inventory, complaints }, today),
     [leads, quotes, payments, inventory, complaints, today],
   );
 
-  const analytics = useMemo(
-    () => buildDashboardAnalytics({ leads, quotes, payments, inventory, complaints }, today),
-    [leads, quotes, payments, inventory, complaints, today],
-  );
-
-  const attStats = useMemo(
-    () => computeDailyAttendanceStats(employees, today, attendance, leaveRequests, holidays),
-    [employees, today, attendance, leaveRequests, holidays],
-  );
   const setupStatus = useMemo(() => getCompanySetupStatus(profile), [profile]);
   const isAdmin = auth?.role === 'admin' || !auth?.role;
 
-  // Split receivables into Current vs Overdue matching Zoho Books summary bar
-  const receivablesSplit = useMemo(() => {
-    let current = 0;
-    let overdue = 0;
-    for (const { quote, summary } of pendingPayments) {
-      const days = quoteOverdueDays(quote, summary.balanceDue, today);
-      if (days > 0) overdue += summary.balanceDue;
-      else current += summary.balanceDue;
-    }
-    const total = current + overdue;
-    return { current, overdue, total };
-  }, [pendingPayments, today]);
+  const latestQuotes = useMemo(() => getLatestRevisionQuotes(quotes), [quotes]);
 
-  const totalQuotedExposed = analytics.receivables.collected + analytics.receivables.pending;
-  const collectedPct =
-    totalQuotedExposed > 0 ? Math.round((analytics.receivables.collected / totalQuotedExposed) * 100) : 0;
+  const openOrders = useMemo(
+    () => salesOrders.filter((o) => o.status === 'Open' || o.status === 'In Progress'),
+    [salesOrders],
+  );
+  const readyToDispatchCount = useMemo(
+    () => dispatches.filter((d) => d.status === 'Ready' || d.status === 'Pending Packing').length,
+    [dispatches],
+  );
+
+  const awaitingApproval = useMemo(() => {
+    const list = latestQuotes.filter((q) => {
+      const st = q.status ?? 'Draft';
+      return st === 'Draft' || st === 'Sent' || st === 'Revised';
+    });
+    const total = list.reduce((sum, q) => sum + quoteTotals(q).grand, 0);
+    return { count: list.length, total };
+  }, [latestQuotes]);
+
+  const monthlyTrend = useMemo(
+    () => buildSixMonthTrend(today, quotes, payments),
+    [today, quotes, payments],
+  );
+
+  const collectionThisMonth = useMemo(() => {
+    const ym = today.slice(0, 7);
+    const monthQuoted = latestQuotes
+      .filter((q) => q.date.slice(0, 7) === ym && q.status !== 'Rejected')
+      .reduce((s, q) => s + quoteTotals(q).grand, 0);
+    const monthPaid = payments
+      .filter((p) => p.date.slice(0, 7) === ym)
+      .reduce((s, p) => s + p.amount, 0);
+    if (monthQuoted > 0) {
+      return { collected: monthPaid, target: monthQuoted, label: 'Collection this month' };
+    }
+    const totalQuoted = latestQuotes
+      .filter((q) => q.status !== 'Rejected')
+      .reduce((s, q) => s + quoteTotals(q).grand, 0);
+    const totalPaid = payments.reduce((s, p) => s + p.amount, 0);
+    return { collected: totalPaid, target: totalQuoted, label: 'Collection overall' };
+  }, [latestQuotes, payments, today]);
 
   const recentUpdates = useMemo(() => {
     const items: Array<{ id: string; kind: string; title: string; meta: string; at: string; tone: string; to: string }> = [];
@@ -158,42 +209,31 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
     toast(`Follow-up completed for ${lead.customerName}`);
   }
 
-  const overdueBarPct =
-    receivablesSplit.total > 0 ? Math.min(100, (receivablesSplit.overdue / receivablesSplit.total) * 100) : 0;
-  const currentBarPct =
-    receivablesSplit.total > 0 ? Math.max(0, 100 - overdueBarPct) : 0;
-
-  return (
-    <div className="dash-anim zb-dashboard">
-      {/* Zoho Books style greeting banner */}
-      <div className="zb-hero" style={{ paddingBottom: 18 }}>
-        <div className="zb-hero-top">
-          <div className="zb-hero-id">
-            <div className="zb-hero-icon" aria-hidden="true">⌂</div>
-            <div>
-              <h1>Hello, {greetingName}</h1>
-              <p className="muted small" style={{ margin: '2px 0 0' }}>
-                {activeTab === 'getting-started'
-                  ? `Getting Started · ${companyTitle}`
-                  : activeTab === 'updates'
-                    ? `Recent Updates · ${companyTitle}`
-                    : `Dashboard · ${companyTitle}`}
-              </p>
+  /* ---- Home (/home): Getting Started only ---- */
+  if (activeTab === 'getting-started') {
+    return (
+      <div className="dash-anim zb-dashboard">
+        <div className="zb-hero" style={{ paddingBottom: 18 }}>
+          <div className="zb-hero-top">
+            <div className="zb-hero-id">
+              <div className="zb-hero-icon" aria-hidden="true">⌂</div>
+              <div>
+                <h1>Hello, {greetingName}</h1>
+                <p className="muted small" style={{ margin: '2px 0 0' }}>Getting Started · {companyTitle}</p>
+              </div>
             </div>
-          </div>
-          <div className="zb-hero-right">
-            <div className="small muted zb-hero-stat">
-              {index.size.toLocaleString('en-IN')} price list items · {showDate(today)}
-            </div>
-            <div className="actions" style={{ marginTop: 0 }}>
-              <Link className="btn primary small" to="/leads?new=1">+ New Lead</Link>
-              <Link className="btn small" to="/new">+ New Quote</Link>
+            <div className="zb-hero-right">
+              <div className="small muted zb-hero-stat">
+                {index.size.toLocaleString('en-IN')} price list items · {showDate(today)}
+              </div>
+              <div className="actions" style={{ marginTop: 0 }}>
+                <Link className="btn primary small" to="/new">+ New Quote</Link>
+                <Link className="btn small" to="/leads?new=1">+ New Lead</Link>
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      {activeTab === 'getting-started' ? (
         <div className="zb-content-pad">
           <section className="card">
             <div className="zb-card-head">
@@ -244,17 +284,36 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
             </section>
           </div>
         </div>
-      ) : activeTab === 'updates' ? (
+      </div>
+    );
+  }
+
+  /* ---- Recent Updates (/recent-updates) ---- */
+  if (activeTab === 'updates') {
+    return (
+      <div className="dash-anim zb-dashboard">
+        <div className="zb-hero" style={{ paddingBottom: 18 }}>
+          <div className="zb-hero-top">
+            <div className="zb-hero-id">
+              <div className="zb-hero-icon" aria-hidden="true">🕒</div>
+              <div>
+                <h1>Recent Updates</h1>
+                <p className="muted small" style={{ margin: '2px 0 0' }}>{companyTitle} · Latest quotes, payments, leads and tickets</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div className="zb-content-pad">
           <section className="zb-card">
             <div className="zb-card-head">
-              <h2 className="zb-dashed-title">Recent Updates</h2>
+              <h2 className="zb-dashed-title">Activity Feed</h2>
               <span className="small muted">{recentUpdates.length} latest records</span>
             </div>
             {recentUpdates.length === 0 ? (
               <div className="empty">No recent workspace activity yet.</div>
             ) : (
-              <ul className="dash-list" style={{ maxHeight: 520 }}>
+              <ul className="dash-list" style={{ maxHeight: 560 }}>
                 {recentUpdates.map((item) => (
                   <li key={item.id} className="dash-row clickable" onClick={() => nav(item.to)}>
                     <div className="dash-row-main">
@@ -275,294 +334,209 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
             )}
           </section>
         </div>
-      ) : (
-        <div className="zb-content-pad">
-          {!setupStatus.complete && (
-            <section className="zb-setup-banner">
-              <div className="zb-setup-banner-main">
-                <div className="zb-setup-badge" aria-hidden="true">!</div>
-                <div>
-                  <strong>Complete your company profile</strong>
-                  <div className="small muted">
-                    PDF, Excel, and WhatsApp exports are locked until Company Name, valid GSTIN, and Bank Details are set.
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                    {setupStatus.items.map((item) => (
-                      <span key={item.key} className={`badge ${item.done ? 'green' : 'amber'}`}>
-                        {item.done ? '✓' : '○'} {item.label}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-              <div className="actions" style={{ marginTop: 0 }}>
-                {isAdmin ? (
-                  <Link className="btn primary small" to="/settings">Complete in Settings</Link>
-                ) : (
-                  <span className="badge amber">Ask an Admin to complete Settings</span>
-                )}
-              </div>
-            </section>
-          )}
+      </div>
+    );
+  }
 
-          {/* Top 2 Zoho Books Summary Cards */}
-          <div className="zb-summary-pair">
-            <section className="zb-card">
-              <div className="zb-card-head">
-                <h2 className="zb-dashed-title">Total Receivables</h2>
-                <Link className="zb-new-link" to="/payments">⊕ New</Link>
-              </div>
-              <div className="small muted">Total Unpaid Quotes ({pendingPayments.length})</div>
-              <div className="zb-big-amount">
-                <AnimatedNumber value={totalPendingAmount} formatter={inr} />
-              </div>
-              <div className="zb-progress-track" aria-hidden="true">
-                {receivablesSplit.total > 0 && (
-                  <>
-                    <div className="zb-progress-seg blue" style={{ width: `${currentBarPct}%` }} />
-                    <div className="zb-progress-seg orange" style={{ width: `${overdueBarPct}%` }} />
-                  </>
-                )}
-              </div>
-              <div className="zb-split-footer">
-                <Link to="/payments" className="zb-split-stat">
-                  <span className="zb-sq blue" />
-                  <span className="muted">Current :</span>
-                  <strong>{inr(receivablesSplit.current)}</strong>
-                </Link>
-                <Link to="/payments" className="zb-split-stat">
-                  <span className="zb-sq orange" />
-                  <span className="muted">Overdue :</span>
-                  <strong style={{ color: receivablesSplit.overdue > 0 ? '#c2410c' : undefined }}>
-                    {inr(receivablesSplit.overdue)}
-                  </strong>
-                </Link>
-              </div>
-            </section>
-
-            <section className="zb-card">
-              <div className="zb-card-head">
-                <h2 className="zb-dashed-title">Pipeline &amp; Operations</h2>
-                <Link className="zb-new-link" to="/new">⊕ New</Link>
-              </div>
-              <div className="small muted">Total Quoted Value ({collectedPct}% collected)</div>
-              <div className="zb-big-amount">
-                <AnimatedNumber value={totalQuotedExposed} formatter={inr} />
-              </div>
-              <div className="zb-progress-track" aria-hidden="true">
-                {totalQuotedExposed > 0 && (
-                  <>
-                    <div className="zb-progress-seg green" style={{ width: `${collectedPct}%` }} />
-                    <div className="zb-progress-seg blue" style={{ width: `${Math.max(0, 100 - collectedPct)}%` }} />
-                  </>
-                )}
-              </div>
-              <div className="zb-split-footer">
-                <Link to="/leads" className="zb-split-stat">
-                  <span className="zb-sq red" />
-                  <span className="muted">Follow-Ups :</span>
-                  <strong>{dueFollowUps.length}</strong>
-                </Link>
-                <Link to="/inventory" className="zb-split-stat">
-                  <span className="zb-sq orange" />
-                  <span className="muted">Low Stock :</span>
-                  <strong>{lowStock.length}</strong>
-                </Link>
-                <Link to="/complaints" className="zb-split-stat">
-                  <span className="zb-sq purple" />
-                  <span className="muted">Tickets :</span>
-                  <strong>{openComplaints.length}</strong>
-                </Link>
-                <Link to="/hrms" className="zb-split-stat">
-                  <span className="zb-sq green" />
-                  <span className="muted">Team :</span>
-                  <strong>{attStats.present + attStats.onSite + attStats.halfDay}/{attStats.totalActive}</strong>
-                </Link>
-              </div>
-            </section>
-          </div>
-
-          {/* Full-width Zoho Books Cash Flow & Quotes Card */}
-          <CashflowPipelineChart analytics={analytics} />
-
-          {/* 2x2 Operational Cards */}
-          <div className="dash-grid">
-            <section className="dash-card">
-              <div className="dash-card-head">
-                <h2 className="zb-dashed-title">Due Follow-Ups</h2>
-                <Link className="btn small" to="/leads">View all</Link>
-              </div>
-              {dueFollowUps.length === 0 ? (
-                <div className="empty">No follow-ups due today or overdue.</div>
-              ) : (
-                <ul className="dash-list">
-                  {dueFollowUps.map(({ lead, urgency }, idx) => (
-                    <li
-                      key={lead.id}
-                      className="dash-row clickable"
-                      style={{ animationDelay: `${idx * 45}ms` }}
-                      onClick={() => nav(`/leads?id=${lead.id}`)}
-                    >
-                      <div className="dash-row-main">
-                        <div className="dash-row-title">{lead.customerName}</div>
-                        <div className="dash-row-meta">
-                          <span className={`dash-dot ${urgency === 'overdue' ? 'red pulse' : 'blue'}`} />
-                          <span>
-                            {[lead.city, empName(lead.assignedEmployeeId), showDate(lead.nextFollowUpDate)]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                        </div>
-                      </div>
-                      <div className={`dash-row-right ${urgency === 'overdue' ? 'danger' : ''}`}>
-                        <span>{urgency === 'overdue' ? 'Overdue' : 'Today'}</span>
-                        <button
-                          type="button"
-                          className="btn small"
-                          title="Mark follow-up done"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void quickMarkFollowUpDone(lead.id);
-                          }}
-                        >
-                          Done
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="dash-card">
-              <div className="dash-card-head">
-                <h2 className="zb-dashed-title">Pending Payments</h2>
-                <Link className="btn small" to="/payments">Record payment</Link>
-              </div>
-              {pendingPayments.length === 0 ? (
-                <div className="empty">All quotations are settled.</div>
-              ) : (
-                <ul className="dash-list">
-                  {pendingPayments.map(({ quote, summary }, idx) => {
-                    const paidPct =
-                      summary.orderTotal > 0
-                        ? Math.round((summary.totalPaid / summary.orderTotal) * 100)
-                        : 0;
-                    const dueDate = getQuotePaymentDueDate(quote);
-                    const overdue = quoteOverdueDays(quote, summary.balanceDue, today);
-                    return (
-                      <li
-                        key={quote.id}
-                        className="dash-row clickable"
-                        style={{ animationDelay: `${idx * 45}ms` }}
-                        onClick={() => nav(`/payments?quoteId=${quote.id}`)}
-                      >
-                        <div className="dash-row-main">
-                          <div className="dash-row-title">{quote.number || 'Draft'}</div>
-                          <div className="dash-row-meta">
-                            <span className={`dash-dot ${overdue > 0 ? 'red' : 'blue'}`} />
-                            <span>
-                              {quote.party.name || 'Unnamed party'} · {paidPct}% paid
-                              {overdue > 0 ? ` · ${overdue}d overdue` : ` · Due ${showDate(dueDate)}`}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="dash-row-right primary" style={{ flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-                          <span>{inr(summary.balanceDue)}</span>
-                          <div className="row-meter" title={`${paidPct}% collected`}>
-                            <div className={`meter-fill ${overdue > 0 ? 'amber' : 'blue'}`} style={{ width: `${Math.max(4, paidPct)}%` }} />
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-
-            <section className="dash-card">
-              <div className="dash-card-head">
-                <h2 className="zb-dashed-title">Low Stock</h2>
-                <Link className="btn small" to="/inventory">Manage stock</Link>
-              </div>
-              {lowStock.length === 0 ? (
-                <div className="empty">All inventory items are above reorder level.</div>
-              ) : (
-                <ul className="dash-list">
-                  {lowStock.map((item, idx) => {
-                    const avail = availableStock(item);
-                    const dotClass = avail <= 0 ? 'red pulse' : avail < item.reorderLevel ? 'amber' : 'green';
-                    const ratio =
-                      item.reorderLevel > 0 ? Math.min(100, Math.round((avail / item.reorderLevel) * 100)) : 0;
-                    const meterTone = avail <= 0 ? 'red' : avail < item.reorderLevel ? 'amber' : 'green';
-                    return (
-                      <li
-                        key={item.id}
-                        className="dash-row clickable"
-                        style={{ animationDelay: `${idx * 45}ms` }}
-                        onClick={() => nav('/inventory')}
-                      >
-                        <div className="dash-row-main">
-                          <div className="dash-row-title">{item.name || item.cat}</div>
-                          <div className="dash-row-meta">
-                            <span className={`dash-dot ${dotClass}`} />
-                            <span>{item.cat} · Reorder {item.reorderLevel}</span>
-                          </div>
-                        </div>
-                        <div
-                          className={`dash-row-right ${avail <= 0 ? 'danger' : ''}`}
-                          style={{ flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}
-                        >
-                          <span>{avail} left</span>
-                          <div className="row-meter">
-                            <div className={`meter-fill ${meterTone}`} style={{ width: `${Math.max(avail > 0 ? 8 : 0, ratio)}%` }} />
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-
-            <section className="dash-card">
-              <div className="dash-card-head">
-                <h2 className="zb-dashed-title">Open Complaints</h2>
-                <Link className="btn small" to="/complaints">Manage tickets</Link>
-              </div>
-              {openComplaints.length === 0 ? (
-                <div className="empty">No open complaints.</div>
-              ) : (
-                <ul className="dash-list">
-                  {openComplaints.map((c, idx) => {
-                    const urgent = c.priority === 'Critical' || c.priority === 'High';
-                    const dotClass = urgent ? 'red pulse' : 'green';
-                    return (
-                      <li
-                        key={c.id}
-                        className="dash-row clickable"
-                        style={{ animationDelay: `${idx * 45}ms` }}
-                        onClick={() => nav('/complaints')}
-                      >
-                        <div className="dash-row-main">
-                          <div className="dash-row-title">{c.category}</div>
-                          <div className="dash-row-meta">
-                            <span className={`dash-dot ${dotClass}`} />
-                            <span>
-                              {c.customerName} · {c.ticketNo}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="dash-row-right">{c.status}</div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          </div>
+  /* ---- Dashboard (/dashboard): Navy + Royal Blue + Copper layout ---- */
+  return (
+    <div className="dash-anim pd-dashboard">
+      <div className="pd-head">
+        <div>
+          <h1>Dashboard</h1>
+          <p className="muted">Today&apos;s money, orders and follow-ups.</p>
         </div>
+        <div className="actions" style={{ marginTop: 0 }}>
+          <Link className="btn primary" to="/new">+ New Quote</Link>
+          <Link className="btn" to="/leads?new=1">+ New Lead</Link>
+        </div>
+      </div>
+
+      {!setupStatus.complete && (
+        <section className="zb-setup-banner" style={{ marginBottom: 18 }}>
+          <div className="zb-setup-banner-main">
+            <div className="zb-setup-badge" aria-hidden="true">!</div>
+            <div>
+              <strong>Complete your company profile</strong>
+              <div className="small muted">
+                PDF, Excel, and WhatsApp exports are locked until Company Name, valid GSTIN, and Bank Details are set.
+              </div>
+            </div>
+          </div>
+          {isAdmin ? (
+            <Link className="btn primary small" to="/settings">Complete in Settings</Link>
+          ) : (
+            <span className="badge amber">Ask an Admin to complete Settings</span>
+          )}
+        </section>
       )}
+
+      {/* Row 1: 4 KPI Cards (featured dark navy Pending Payments with copper bar) */}
+      <div className="pd-kpi-row">
+        <Link className="pd-kpi pd-kpi-featured" to="/payments">
+          <div className="pd-kpi-label">Pending payments</div>
+          <div className="pd-kpi-value">
+            <AnimatedNumber value={totalPendingAmount} formatter={inr} />
+          </div>
+          <div className="pd-kpi-sub">
+            Across {pendingPayments.length} quote{pendingPayments.length === 1 ? '' : 's'}
+          </div>
+        </Link>
+
+        <Link className="pd-kpi" to="/orders">
+          <div className="pd-kpi-label">Open sales orders</div>
+          <div className="pd-kpi-value">
+            <AnimatedNumber value={openOrders.length} />
+          </div>
+          <div className="pd-kpi-sub">{readyToDispatchCount} ready to dispatch</div>
+        </Link>
+
+        <Link className="pd-kpi" to="/quotes">
+          <div className="pd-kpi-label">Quotes awaiting approval</div>
+          <div className="pd-kpi-value">
+            <AnimatedNumber value={awaitingApproval.count} />
+          </div>
+          <div className="pd-kpi-sub">Worth {inr(awaitingApproval.total)}</div>
+        </Link>
+
+        <Link className="pd-kpi" to="/inventory">
+          <div className="pd-kpi-label">Low stock items</div>
+          <div className="pd-kpi-value">
+            <AnimatedNumber value={lowStock.length} />
+          </div>
+          <div className="pd-kpi-sub">
+            {lowStock.length > 0 ? 'Reorder this week' : 'All stock healthy'}
+          </div>
+        </Link>
+      </div>
+
+      {/* Row 2: Quoted vs collected (6m) + Today's follow-ups */}
+      <div className="pd-mid-grid">
+        <section className="pd-card">
+          <h2>Quoted vs collected</h2>
+          <QuotedVsCollectedChart data={monthlyTrend} />
+        </section>
+
+        <section className="pd-card">
+          <div className="pd-card-head">
+            <h2>Today&apos;s follow-ups</h2>
+            <Link className="small" to="/leads">View all</Link>
+          </div>
+          {dueFollowUps.length === 0 ? (
+            <div className="empty">All caught up — no follow-ups due today.</div>
+          ) : (
+            <ul className="pd-list">
+              {dueFollowUps.slice(0, 6).map(({ lead, urgency }) => (
+                <li
+                  key={lead.id}
+                  className="pd-list-row"
+                  onClick={() => nav(`/leads?id=${lead.id}`)}
+                >
+                  <div className="pd-list-main">
+                    <div className="pd-list-title">{lead.customerName}</div>
+                    <div className="pd-list-sub">
+                      {[lead.city || 'No city', empName(lead.assignedEmployeeId)].filter(Boolean).join(' · ')}
+                    </div>
+                  </div>
+                  <div className="pd-list-right">
+                    <span className={`badge ${urgency === 'overdue' ? 'red' : 'blue'}`}>
+                      {urgency === 'overdue' ? 'Overdue' : 'Today'}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void quickMarkFollowUpDone(lead.id);
+                      }}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Row 3: Orders in progress + Collection gauge + Stock alerts */}
+      <div className="pd-bot-grid">
+        <section className="pd-card">
+          <div className="pd-card-head">
+            <h2>Orders in progress</h2>
+            <Link className="small" to="/orders">View all</Link>
+          </div>
+          {openOrders.length === 0 ? (
+            <div className="empty">
+              No open sales orders yet. Convert an approved quote to start tracking.
+            </div>
+          ) : (
+            <ul className="pd-list">
+              {openOrders.slice(0, 5).map((o) => {
+                const firstItem = o.items.find((i) => i.kind !== 'section');
+                return (
+                  <li
+                    key={o.id}
+                    className="pd-list-row"
+                    onClick={() => nav(`/orders/${o.id}`)}
+                  >
+                    <div className="pd-list-main">
+                      <div className="pd-list-title">{firstItem?.desc || o.party.name || o.orderNumber}</div>
+                      <div className="pd-list-sub">{o.party.name || 'Customer'} · {o.orderNumber}</div>
+                    </div>
+                    <span className={`badge ${o.status === 'In Progress' ? 'amber' : 'blue'}`}>
+                      {o.status}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section className="pd-card pd-gauge-card">
+          <h2>{collectionThisMonth.label}</h2>
+          <CollectionGauge
+            collected={collectionThisMonth.collected}
+            target={collectionThisMonth.target}
+          />
+        </section>
+
+        <section className="pd-card">
+          <div className="pd-card-head">
+            <h2>Stock alerts</h2>
+            <Link className="small" to="/inventory">Manage</Link>
+          </div>
+          {lowStock.length === 0 ? (
+            <div className="empty">All inventory items are above reorder level.</div>
+          ) : (
+            <ul className="pd-list">
+              {lowStock.slice(0, 5).map((item) => {
+                const avail = availableStock(item);
+                const urgent = avail <= 0 || avail < Math.ceil(item.reorderLevel / 2);
+                return (
+                  <li
+                    key={item.id}
+                    className="pd-list-row"
+                    onClick={() => nav('/inventory')}
+                  >
+                    <div className="pd-list-main">
+                      <div className="pd-list-title">{item.name || item.cat}</div>
+                      <div className="pd-list-sub">
+                        {avail} {item.unit || 'left'} · reorder at {item.reorderLevel}
+                      </div>
+                    </div>
+                    <span className={`badge ${urgent ? 'red' : 'amber'}`}>
+                      {avail <= 0 ? 'Out' : urgent ? 'Low' : 'Soon'}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

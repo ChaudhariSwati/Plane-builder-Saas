@@ -2486,3 +2486,261 @@ table.items td.r,
     font-size: 26px;
   }
 }
+
+/* ---------- Electrical Panel Dashboard (Navy + Royal Blue + Copper) ---------- */
+.pd-dashboard {
+  background: var(--bg);
+  margin: -20px -24px 0;
+  padding: 24px 26px 48px;
+  min-height: calc(100vh - 56px);
+  width: calc(100% + 48px);
+}
+.pd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.pd-head h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.pd-head p {
+  margin: 4px 0 0;
+  font-size: 15px;
+}
+
+.pd-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.pd-kpi {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px 22px;
+  text-decoration: none;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color .15s, box-shadow .15s, transform .12s;
+}
+.pd-kpi:hover {
+  border-color: #c7d2fe;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, .06);
+  transform: translateY(-1px);
+}
+.pd-kpi-label {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: #64748b;
+}
+.pd-kpi-value {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.pd-kpi-sub {
+  font-size: 13.5px;
+  color: #64748b;
+}
+.pd-kpi-featured {
+  background: #161d30;
+  border-color: #161d30;
+  border-bottom: 4px solid #d97f45;
+  color: #f8fafc;
+}
+.pd-kpi-featured:hover {
+  border-color: #1e293b;
+  border-bottom-color: #d97f45;
+}
+.pd-kpi-featured .pd-kpi-label {
+  color: #cbd5e1;
+}
+.pd-kpi-featured .pd-kpi-value {
+  color: #ffffff;
+}
+.pd-kpi-featured .pd-kpi-sub {
+  color: #94a3b8;
+}
+
+.pd-mid-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.pd-bot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.pd-card {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.pd-card h2 {
+  margin: 0 0 12px;
+  font-size: 19px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.pd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.pd-card-head h2 {
+  margin: 0;
+}
+
+.pd-chart-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+.pd-chart-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+.pd-hover-pill {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-radius: 99px;
+  padding: 2px 11px;
+  font-size: 13px;
+}
+
+.pd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pd-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 6px;
+  border-bottom: 1px solid #f1f5f9;
+  cursor: pointer;
+  border-radius: 8px;
+  transition: background .12s;
+}
+.pd-list-row:last-child {
+  border-bottom: 0;
+}
+.pd-list-row:hover {
+  background: #f8faff;
+}
+.pd-list-main {
+  min-width: 0;
+  flex: 1;
+}
+.pd-list-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pd-list-sub {
+  font-size: 13.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pd-list-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pd-gauge-card {
+  align-items: center;
+  text-align: center;
+}
+.pd-gauge-card h2 {
+  align-self: flex-start;
+  width: 100%;
+  text-align: left;
+}
+.pd-gauge-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 0;
+}
+.pd-gauge-svg {
+  width: min(240px, 100%);
+  height: auto;
+  display: block;
+}
+.pd-gauge-caption {
+  font-size: 14px;
+}
+
+@media (max-width: 1120px) {
+  .pd-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pd-mid-grid {
+    grid-template-columns: 1fr;
+  }
+  .pd-bot-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .pd-dashboard {
+    margin: -14px -12px 0;
+    padding: 16px 12px 40px;
+    width: calc(100% + 24px);
+  }
+  .pd-kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .pd-kpi {
+    padding: 14px;
+  }
+  .pd-kpi-value {
+    font-size: 22px;
+  }
+  .pd-bot-grid {
+    grid-template-columns: 1fr;
+  }
+  .pd-card {
+    padding: 16px;
+  }
+}

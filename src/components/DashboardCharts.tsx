@@ -434,6 +434,185 @@ export function CashflowPipelineChart({ analytics }: CashflowPipelineChartProps)
   );
 }
 
+export interface MonthlyQuotedCollectedPoint {
+  monthKey: string; // YYYY-MM
+  label: string; // e.g. Jul
+  quoted: number;
+  collected: number;
+}
+
+interface QuotedVsCollectedChartProps {
+  data: MonthlyQuotedCollectedPoint[];
+}
+
+/** 6-month grouped bar chart (Royal Blue: quoted, Copper: collected) with 1:1 responsive SVG sizing. */
+export function QuotedVsCollectedChart({ data }: QuotedVsCollectedChartProps) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [chartW, setChartW] = useState(640);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setChartW(next);
+    };
+    measure();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  const maxVal = Math.max(1000, ...data.flatMap((d) => [d.quoted, d.collected]));
+  const hasAny = data.some((d) => d.quoted > 0 || d.collected > 0);
+  const w = Math.max(260, chartW);
+  const h = w < 440 ? 210 : 250;
+  const padL = 12;
+  const padR = 12;
+  const padT = 16;
+  const padB = 34;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const slotW = plotW / Math.max(1, data.length);
+  const pairGap = Math.min(8, Math.max(3, slotW * 0.06));
+  const barW = Math.min(28, Math.max(9, (slotW * 0.56 - pairGap) / 2));
+  const axisFont = w < 420 ? 12 : 13.5;
+  const hovered = hoverIdx !== null ? data[hoverIdx] : null;
+
+  return (
+    <div className="pd-chart-body">
+      <div className="pd-chart-meta">
+        <span className="small muted">Blue: quoted · Copper: collected</span>
+        {hovered && (
+          <span className="pd-hover-pill">
+            <strong>{hovered.label}:</strong> Quoted {inr(hovered.quoted)} · Collected {inr(hovered.collected)}
+          </span>
+        )}
+      </div>
+      <div ref={wrapRef} className="zb-cf-chart-wrap">
+        <svg className="dash-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Quoted vs collected by month">
+          {[0.33, 0.66, 1].map((frac) => {
+            const y = padT + plotH * (1 - frac);
+            return <line key={frac} x1={padL} y1={y} x2={w - padR} y2={y} stroke="#f1f5f9" strokeDasharray="3 3" />;
+          })}
+          <line x1={padL} y1={padT + plotH} x2={w - padR} y2={padT + plotH} stroke="#e2e8f0" />
+
+          {data.map((d, i) => {
+            const cx = padL + i * slotW + slotW / 2;
+            const qH = d.quoted > 0 ? Math.max(6, (d.quoted / maxVal) * plotH) : 0;
+            const cH = d.collected > 0 ? Math.max(6, (d.collected / maxVal) * plotH) : 0;
+            const isHover = hoverIdx === i;
+
+            return (
+              <g
+                key={d.monthKey}
+                className="chart-col-group"
+                onMouseEnter={() => setHoverIdx(i)}
+                onMouseLeave={() => setHoverIdx(null)}
+              >
+                <rect
+                  x={padL + i * slotW + 2}
+                  y={padT}
+                  width={Math.max(0, slotW - 4)}
+                  height={plotH + padB}
+                  fill={isHover ? 'rgba(29, 78, 216, 0.05)' : 'transparent'}
+                  rx="8"
+                />
+                <rect
+                  x={cx - barW - pairGap / 2}
+                  y={padT + plotH - qH}
+                  width={barW}
+                  height={qH}
+                  rx="4"
+                  fill={isHover ? '#1e40af' : '#1d4ed8'}
+                  className="svg-bar-grow"
+                />
+                <rect
+                  x={cx + pairGap / 2}
+                  y={padT + plotH - cH}
+                  width={barW}
+                  height={cH}
+                  rx="4"
+                  fill={isHover ? '#b45309' : '#d97f45'}
+                  className="svg-bar-grow"
+                />
+                <text
+                  x={cx}
+                  y={h - 10}
+                  textAnchor="middle"
+                  fontSize={axisFont}
+                  fontWeight={isHover ? '600' : '500'}
+                  fill={isHover ? '#1d4ed8' : '#64748b'}
+                >
+                  {d.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      {!hasAny && (
+        <div className="chart-empty-note">Create quotes or record payments to populate the 6-month trend.</div>
+      )}
+    </div>
+  );
+}
+
+interface CollectionGaugeProps {
+  collected: number;
+  target: number;
+  subtitle?: string;
+}
+
+/** Crisp semi-circle arc gauge displaying monthly collection rate. */
+export function CollectionGauge({ collected, target, subtitle }: CollectionGaugeProps) {
+  const pct = target > 0 ? Math.min(100, Math.round((collected / target) * 100)) : 0;
+  const r = 74;
+  const cx = 100;
+  const cy = 96;
+  const startX = cx - r;
+  const endX = cx + r;
+  const arcPath = `M ${startX} ${cy} A ${r} ${r} 0 0 1 ${endX} ${cy}`;
+  const semiLen = Math.PI * r;
+  const fillLen = (pct / 100) * semiLen;
+
+  return (
+    <div className="pd-gauge-wrap">
+      <svg className="pd-gauge-svg" viewBox="0 0 200 112" role="img" aria-label={`Collection rate ${pct}%`}>
+        <path
+          d={arcPath}
+          fill="none"
+          stroke="#e5e9f2"
+          strokeWidth="18"
+          strokeLinecap="butt"
+        />
+        {pct > 0 && (
+          <path
+            d={arcPath}
+            fill="none"
+            stroke="#1d4ed8"
+            strokeWidth="18"
+            strokeDasharray={`${fillLen} ${semiLen}`}
+            strokeLinecap="butt"
+            className="donut-arc"
+          />
+        )}
+        <text x={cx} y={cy - 10} textAnchor="middle" fontSize="30" fontWeight="700" fill="#0f172a">
+          {pct}%
+        </text>
+      </svg>
+      <div className="small muted pd-gauge-caption">
+        {subtitle || `${inr(collected)} of ${inr(target)} collected`}
+      </div>
+    </div>
+  );
+}
+
 interface HealthDonutChartProps {
   analytics: DashboardAnalytics;
 }
