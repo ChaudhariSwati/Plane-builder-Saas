@@ -101,6 +101,25 @@ interface CashflowPipelineChartProps {
 export function CashflowPipelineChart({ analytics }: CashflowPipelineChartProps) {
   const [tab, setTab] = useState<'trend' | 'pipeline' | 'health'>('trend');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const chartWrapRef = useRef<HTMLDivElement>(null);
+  const [chartWidth, setChartWidth] = useState(640);
+
+  useEffect(() => {
+    const el = chartWrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setChartWidth(next);
+    };
+    measure();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [tab]);
 
   const { dailyTrend, quotePipeline, leadBreakdown, receivables, stockHealth, complaintPriority } = analytics;
   const maxMoney = useMemo(
@@ -113,15 +132,17 @@ export function CashflowPipelineChart({ analytics }: CashflowPipelineChartProps)
   const totalCollected7d = dailyTrend.reduce((s, d) => s + d.collected, 0);
   const totalExposure = receivables.collected + receivables.pending;
 
-  const w = 620;
-  const h = 210;
-  const padL = 12;
-  const padR = 12;
-  const padT = 16;
-  const padB = 28;
+  // Match SVG viewBox 1:1 to rendered pixel width so bars, dots, and labels never stretch on wide screens
+  const w = Math.max(260, chartWidth);
+  const h = w < 440 ? 210 : w < 900 ? 260 : 285;
+  const padL = w < 440 ? 8 : 14;
+  const padR = w < 440 ? 8 : 14;
+  const padT = 18;
+  const padB = 34;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const slotW = plotW / Math.max(1, dailyTrend.length);
+  const axisFontSize = w < 480 ? 12.5 : 14;
 
   const collectedPoints = dailyTrend.map((d, i) => {
     const cx = padL + i * slotW + slotW / 2;
@@ -193,89 +214,91 @@ export function CashflowPipelineChart({ analytics }: CashflowPipelineChartProps)
                 </span>
               )}
             </div>
-            <svg className="dash-svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label="7-Day Quoted and Collected Chart">
-              {[0.25, 0.5, 0.75, 1].map((frac) => {
-                const y = padT + plotH * (1 - frac);
-                return (
-                  <line
-                    key={frac}
-                    x1={padL}
-                    y1={y}
-                    x2={w - padR}
-                    y2={y}
-                    stroke="#eef2f7"
-                    strokeDasharray="3 3"
-                  />
-                );
-              })}
-              <line x1={padL} y1={padT + plotH} x2={w - padR} y2={padT + plotH} stroke="#e5e7eb" />
-
-              {dailyTrend.map((d, i) => {
-                const barW = Math.min(28, slotW * 0.4);
-                const xCenter = padL + i * slotW + slotW / 2;
-                const quotedH = Math.max(d.quoted > 0 ? 4 : 0, (d.quoted / maxMoney) * plotH);
-                const yBar = padT + plotH - quotedH;
-                const isHover = hoverIdx === i;
-
-                return (
-                  <g
-                    key={d.date}
-                    className="chart-col-group"
-                    onMouseEnter={() => setHoverIdx(i)}
-                    onMouseLeave={() => setHoverIdx(null)}
-                  >
-                    <rect
-                      x={padL + i * slotW}
-                      y={padT}
-                      width={slotW}
-                      height={plotH + padB}
-                      fill={isHover ? 'rgba(64, 141, 251, 0.06)' : 'transparent'}
-                      rx="6"
+            <div ref={chartWrapRef} className="zb-cf-chart-wrap">
+              <svg className="dash-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label="7-Day Quoted and Collected Chart">
+                {[0.25, 0.5, 0.75, 1].map((frac) => {
+                  const y = padT + plotH * (1 - frac);
+                  return (
+                    <line
+                      key={frac}
+                      x1={padL}
+                      y1={y}
+                      x2={w - padR}
+                      y2={y}
+                      stroke="#eef2f7"
+                      strokeDasharray="3 3"
                     />
-                    <rect
-                      x={xCenter - barW / 2}
-                      y={yBar}
-                      width={barW}
-                      height={quotedH}
-                      rx="4"
-                      fill={isHover ? '#2563eb' : '#93c5fd'}
-                      className="svg-bar-grow"
-                    />
-                    <text
-                      x={xCenter}
-                      y={h - 6}
-                      textAnchor="middle"
-                      fontSize="11.5"
-                      fill={isHover ? '#2563eb' : '#64748b'}
-                      fontWeight={isHover ? '600' : '400'}
+                  );
+                })}
+                <line x1={padL} y1={padT + plotH} x2={w - padR} y2={padT + plotH} stroke="#e5e7eb" />
+
+                {dailyTrend.map((d, i) => {
+                  const barW = Math.min(34, Math.max(12, slotW * 0.34));
+                  const xCenter = padL + i * slotW + slotW / 2;
+                  const quotedH = Math.max(d.quoted > 0 ? 4 : 0, (d.quoted / maxMoney) * plotH);
+                  const yBar = padT + plotH - quotedH;
+                  const isHover = hoverIdx === i;
+
+                  return (
+                    <g
+                      key={d.date}
+                      className="chart-col-group"
+                      onMouseEnter={() => setHoverIdx(i)}
+                      onMouseLeave={() => setHoverIdx(null)}
                     >
-                      {d.label}
-                    </text>
-                  </g>
-                );
-              })}
+                      <rect
+                        x={padL + i * slotW}
+                        y={padT}
+                        width={slotW}
+                        height={plotH + padB}
+                        fill={isHover ? 'rgba(64, 141, 251, 0.06)' : 'transparent'}
+                        rx="6"
+                      />
+                      <rect
+                        x={xCenter - barW / 2}
+                        y={yBar}
+                        width={barW}
+                        height={quotedH}
+                        rx="4"
+                        fill={isHover ? '#2563eb' : '#93c5fd'}
+                        className="svg-bar-grow"
+                      />
+                      <text
+                        x={xCenter}
+                        y={h - 10}
+                        textAnchor="middle"
+                        fontSize={axisFontSize}
+                        fill={isHover ? '#2563eb' : '#475569'}
+                        fontWeight={isHover ? '600' : '500'}
+                      >
+                        {w < 420 ? d.label.slice(0, 6) : d.label}
+                      </text>
+                    </g>
+                  );
+                })}
 
-              <path
-                d={collectedLine}
-                fill="none"
-                stroke="#059669"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="svg-draw"
-              />
-              {collectedPoints.map((p, i) => (
-                <circle
-                  key={dailyTrend[i].date}
-                  cx={p.x}
-                  cy={p.y}
-                  r={hoverIdx === i ? 5 : 3.5}
-                  fill="#fff"
+                <path
+                  d={collectedLine}
+                  fill="none"
                   stroke="#059669"
-                  strokeWidth="2.2"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="svg-draw"
                 />
-              ))}
-            </svg>
+                {collectedPoints.map((p, i) => (
+                  <circle
+                    key={dailyTrend[i].date}
+                    cx={p.x}
+                    cy={p.y}
+                    r={hoverIdx === i ? 5.5 : 4}
+                    fill="#fff"
+                    stroke="#059669"
+                    strokeWidth="2.2"
+                  />
+                ))}
+              </svg>
+            </div>
             {!hasActivity && (
               <div className="chart-empty-note">
                 Create quotations or log payments to populate the 7-day trend graph.

@@ -364,7 +364,7 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
           >
             <NavIcon name="menu" />
           </button>
-          <NavLink to="/dashboard" className="zb-brand" onClick={closeMobile}>
+          <NavLink to="/home" className="zb-brand" onClick={closeMobile}>
             <span className="zb-logo-mark">P</span>
             <span className="zb-brand-name">Panel Builder</span>
           </NavLink>
@@ -592,9 +592,17 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
 
         <aside className={`sidebar zb-sidebar${collapsed ? ' collapsed' : ''}${mobileOpen ? ' mobile-open' : ''}`}>
           <nav className="sb-nav" aria-label="Main navigation">
-            <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title="Home">
+            <NavLink to="/home" className={navLinkClass} onClick={closeMobile} title="Home">
               <span className="sb-icon"><NavIcon name="home" /></span>
               <span className="sb-label">Home</span>
+            </NavLink>
+            <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title="Dashboard">
+              <span className="sb-icon"><NavIcon name="reports" /></span>
+              <span className="sb-label">Dashboard</span>
+            </NavLink>
+            <NavLink to="/recent-updates" className={navLinkClass} onClick={closeMobile} title="Recent Updates">
+              <span className="sb-icon"><NavIcon name="activity" /></span>
+              <span className="sb-label">Recent Updates</span>
             </NavLink>
 
             {(can('/customers') || can('/leads') || can('/new') || can('/quotes') || can('/orders')) && (
@@ -883,8 +891,10 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
             <PageErrorBoundary resetKey={location.pathname}>
               <Suspense fallback={<div className="card center muted">Loading page…</div>}>
                 <Routes>
-                  <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/" element={<Navigate to="/home" replace />} />
+                  <Route path="/home" element={<Dashboard section="getting-started" />} />
+                  <Route path="/dashboard" element={<Dashboard section="dashboard" />} />
+                  <Route path="/recent-updates" element={<Dashboard section="updates" />} />
                   <Route path="/customers" element={<Customers />} />
                   <Route path="/leads" element={<Leads />} />
                   <Route path="/new" element={<QuoteEditor key="new" />} />
@@ -902,7 +912,7 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                   <Route path="/team" element={<StaffAccess />} />
                   <Route path="/activity-log" element={<ActivityLog />} />
                   <Route path="/settings" element={<Settings />} />
-                  <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                  <Route path="*" element={<Navigate to="/home" replace />} />
                 </Routes>
               </Suspense>
             </PageErrorBoundary>

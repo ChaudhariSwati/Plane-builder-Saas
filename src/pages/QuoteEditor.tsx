@@ -653,7 +653,7 @@ export default function QuoteEditor() {
               {customers.length > 0 && (
                 <select
                   aria-label="Select existing customer"
-                  style={{ width: 'auto', minWidth: 200, minHeight: 34 }}
+                  style={{ width: 'auto', maxWidth: '100%', minWidth: 180, minHeight: 38 }}
                   value={q.customerId ?? ''}
                   onChange={(e) => pickMasterCustomer(e.target.value)}
                 >

@@ -64,9 +64,9 @@ export const ADMIN_ONLY_PREFIXES = [
 
 const ROLE_ROUTE_ALLOWLIST: Record<AppRole, readonly string[]> = {
   admin: ['*'],
-  sales: ['/dashboard', '/customers', '/leads', '/new', '/quotes', '/orders', '/payments'],
-  store: ['/dashboard', '/orders', '/inventory', '/dispatch'],
-  technician: ['/dashboard', '/complaints'],
+  sales: ['/home', '/dashboard', '/recent-updates', '/customers', '/leads', '/new', '/quotes', '/orders', '/payments'],
+  store: ['/home', '/dashboard', '/recent-updates', '/orders', '/inventory', '/dispatch'],
+  technician: ['/home', '/dashboard', '/recent-updates', '/complaints'],
 };
 
 /** Checks whether a role may access a pathname. */

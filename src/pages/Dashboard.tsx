@@ -20,7 +20,11 @@ import { useOptionalAuth } from '../AuthContext';
 
 type DashTab = 'dashboard' | 'getting-started' | 'updates';
 
-export default function Dashboard() {
+interface DashboardProps {
+  section?: DashTab;
+}
+
+export default function Dashboard({ section = 'getting-started' }: DashboardProps) {
   const auth = useOptionalAuth();
   const {
     profile,
@@ -39,7 +43,7 @@ export default function Dashboard() {
   } = useApp();
   const nav = useNavigate();
   const [today, setToday] = useState(() => todayISO());
-  const [activeTab, setActiveTab] = useState<DashTab>('dashboard');
+  const activeTab: DashTab = section;
 
   useEffect(() => {
     const refreshDate = () => {
@@ -161,14 +165,20 @@ export default function Dashboard() {
 
   return (
     <div className="dash-anim zb-dashboard">
-      {/* Zoho Books style greeting banner & underline tabs */}
-      <div className="zb-hero">
+      {/* Zoho Books style greeting banner */}
+      <div className="zb-hero" style={{ paddingBottom: 18 }}>
         <div className="zb-hero-top">
           <div className="zb-hero-id">
             <div className="zb-hero-icon" aria-hidden="true">⌂</div>
             <div>
               <h1>Hello, {greetingName}</h1>
-              <p className="muted small" style={{ margin: '2px 0 0' }}>{companyTitle}</p>
+              <p className="muted small" style={{ margin: '2px 0 0' }}>
+                {activeTab === 'getting-started'
+                  ? `Getting Started · ${companyTitle}`
+                  : activeTab === 'updates'
+                    ? `Recent Updates · ${companyTitle}`
+                    : `Dashboard · ${companyTitle}`}
+              </p>
             </div>
           </div>
           <div className="zb-hero-right">
@@ -180,37 +190,6 @@ export default function Dashboard() {
               <Link className="btn small" to="/new">+ New Quote</Link>
             </div>
           </div>
-        </div>
-
-        <div className="zb-hero-tabs" role="tablist" aria-label="Dashboard sections">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'dashboard'}
-            className={`zb-tab${activeTab === 'dashboard' ? ' active' : ''}`}
-            onClick={() => setActiveTab('dashboard')}
-          >
-            Dashboard
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'getting-started'}
-            className={`zb-tab${activeTab === 'getting-started' ? ' active' : ''}`}
-            onClick={() => setActiveTab('getting-started')}
-          >
-            Getting Started
-            {!setupStatus.complete && <span className="zb-tab-dot" aria-label="Incomplete setup" />}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'updates'}
-            className={`zb-tab${activeTab === 'updates' ? ' active' : ''}`}
-            onClick={() => setActiveTab('updates')}
-          >
-            Recent Updates
-          </button>
         </div>
       </div>
 

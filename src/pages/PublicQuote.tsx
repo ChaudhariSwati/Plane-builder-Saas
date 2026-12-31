@@ -124,7 +124,7 @@ export default function PublicQuote() {
 
   return (
     <div style={{ minHeight: '100vh', background: '#f4f6fb', padding: '16px 12px 40px' }}>
-      <div style={{ maxWidth: 880, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ width: '100%', maxWidth: '100%', margin: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* Company Header */}
         <section className="card" style={{ padding: 20 }}>
           <div className="public-quote-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
