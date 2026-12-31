@@ -17,6 +17,7 @@ import {
 } from '../lib/operations';
 import { quoteTotals } from '../lib/pricing';
 import { useOptionalAuth } from '../AuthContext';
+import { useOptionalI18n } from '../I18nContext';
 
 type DashTab = 'dashboard' | 'getting-started' | 'updates';
 
@@ -61,6 +62,9 @@ function buildSixMonthTrend(
 
 export default function Dashboard({ section = 'getting-started' }: DashboardProps) {
   const auth = useOptionalAuth();
+  const i18n = useOptionalI18n();
+  const tr = (key: Parameters<NonNullable<typeof i18n>['t']>[0], fallback: string) =>
+    i18n ? i18n.t(key, fallback) : fallback;
   const {
     profile,
     index,
@@ -224,7 +228,7 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
             <div className="zb-hero-id">
               <div className="zb-hero-icon zb-hero-avatar" aria-hidden="true">{greetingInitials}</div>
               <div>
-                <h1>Hello, {greetingName}</h1>
+                <h1>{tr('home.hello', 'Hello')}, {greetingName}</h1>
                 <p className="muted small" style={{ margin: '2px 0 0' }}>Getting Started · {companyTitle}</p>
               </div>
             </div>
@@ -349,12 +353,12 @@ export default function Dashboard({ section = 'getting-started' }: DashboardProp
     <div className="dash-anim pd-dashboard">
       <div className="pd-head">
         <div>
-          <h1>Dashboard</h1>
-          <p className="muted">Today&apos;s money, orders and follow-ups.</p>
+          <h1>{tr('dash.title', 'Dashboard')}</h1>
+          <p className="muted">{tr('dash.subtitle', "Today's money, orders and follow-ups.")}</p>
         </div>
         <div className="actions" style={{ marginTop: 0 }}>
-          <Link className="btn primary" to="/new">+ New Quote</Link>
-          <Link className="btn" to="/leads?new=1">+ New Lead</Link>
+          <Link className="btn primary" to="/new">{tr('dash.newQuote', '+ New Quote')}</Link>
+          <Link className="btn" to="/leads?new=1">{tr('dash.newLead', '+ New Lead')}</Link>
         </div>
       </div>
 

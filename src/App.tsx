@@ -2,6 +2,8 @@ import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type R
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from './AppContext';
 import { useAuth } from './AuthContext';
+import { useI18n } from './I18nContext';
+import { AppFooter } from './components/AppFooter';
 import { ROLE_LABELS, canAccessRoute, isAdminRole } from './lib/auth';
 import { todayISO } from './lib/format';
 import {
@@ -172,6 +174,7 @@ export default function App() {
 
 function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable<ReturnType<typeof useAuth>['role']>; companyName?: string }) {
   const { profile: authProfile, signOut } = useAuth();
+  const { t } = useI18n();
   const {
     ready,
     salesLoading,
@@ -592,17 +595,17 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
 
         <aside className={`sidebar zb-sidebar${collapsed ? ' collapsed' : ''}${mobileOpen ? ' mobile-open' : ''}`}>
           <nav className="sb-nav" aria-label="Main navigation">
-            <NavLink to="/home" className={navLinkClass} onClick={closeMobile} title="Home">
+            <NavLink to="/home" className={navLinkClass} onClick={closeMobile} title={t('nav.home')}>
               <span className="sb-icon"><NavIcon name="home" /></span>
-              <span className="sb-label">Home</span>
+              <span className="sb-label">{t('nav.home')}</span>
             </NavLink>
-            <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title="Dashboard">
+            <NavLink to="/dashboard" className={navLinkClass} onClick={closeMobile} title={t('nav.dashboard')}>
               <span className="sb-icon"><NavIcon name="reports" /></span>
-              <span className="sb-label">Dashboard</span>
+              <span className="sb-label">{t('nav.dashboard')}</span>
             </NavLink>
-            <NavLink to="/recent-updates" className={navLinkClass} onClick={closeMobile} title="Recent Updates">
+            <NavLink to="/recent-updates" className={navLinkClass} onClick={closeMobile} title={t('nav.recentUpdates')}>
               <span className="sb-icon"><NavIcon name="activity" /></span>
-              <span className="sb-label">Recent Updates</span>
+              <span className="sb-label">{t('nav.recentUpdates')}</span>
             </NavLink>
 
             {(can('/customers') || can('/leads') || can('/new') || can('/quotes') || can('/orders')) && (
@@ -614,22 +617,22 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                   onClick={() => toggleGroup('sales')}
                 >
                   <span className="sb-chevron" aria-hidden="true">{openGroups.sales ? '▾' : '▸'}</span>
-                  <span className="sb-label">Sales</span>
+                  <span className="sb-label">{t('nav.sales')}</span>
                 </button>
                 {(collapsed || openGroups.sales) && (
                   <div className="zb-group-items">
                     {can('/customers') && (
-                      <NavLink to="/customers" className={navLinkClass} onClick={closeMobile} title="Customers">
+                      <NavLink to="/customers" className={navLinkClass} onClick={closeMobile} title={t('nav.customers')}>
                         <span className="sb-icon"><NavIcon name="hrms" /></span>
-                        <span className="sb-label">Customers</span>
+                        <span className="sb-label">{t('nav.customers')}</span>
                         {customers.length > 0 && <span className="sb-badge">{customers.length}</span>}
                       </NavLink>
                     )}
                     {can('/leads') && (
                       <div className="zb-link-row">
-                        <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title="Leads">
+                        <NavLink to="/leads" className={navLinkClass} onClick={closeMobile} title={t('nav.leads')}>
                           <span className="sb-icon"><NavIcon name="leads" /></span>
-                          <span className="sb-label">Leads</span>
+                          <span className="sb-label">{t('nav.leads')}</span>
                           {leads.length > 0 && <span className="sb-badge">{leads.length}</span>}
                         </NavLink>
                         {!collapsed && (
@@ -643,10 +646,10 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                           to="/quotes"
                           className={({ isActive }) => `sb-link${isActive || pth === '/new' ? ' active' : ''}`}
                           onClick={closeMobile}
-                          title="Quotations"
+                          title={t('nav.quotations')}
                         >
                           <span className="sb-icon"><NavIcon name="quotes" /></span>
-                          <span className="sb-label">Quotations</span>
+                          <span className="sb-label">{t('nav.quotations')}</span>
                           {quotes.length > 0 && <span className="sb-badge">{quotes.length}</span>}
                         </NavLink>
                         {!collapsed && can('/new') && (
@@ -655,9 +658,9 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                       </div>
                     )}
                     {can('/orders') && (
-                      <NavLink to="/orders" className={navLinkClass} onClick={closeMobile} title="Sales Orders">
+                      <NavLink to="/orders" className={navLinkClass} onClick={closeMobile} title={t('nav.salesOrders')}>
                         <span className="sb-icon"><NavIcon name="lists" /></span>
-                        <span className="sb-label">Sales Orders</span>
+                        <span className="sb-label">{t('nav.salesOrders')}</span>
                         {salesOrders.length > 0 && <span className="sb-badge">{salesOrders.length}</span>}
                       </NavLink>
                     )}
@@ -674,33 +677,33 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                 onClick={() => toggleGroup('ops')}
               >
                 <span className="sb-chevron" aria-hidden="true">{openGroups.ops ? '▾' : '▸'}</span>
-                <span className="sb-label">Operations</span>
+                <span className="sb-label">{t('nav.operations')}</span>
               </button>
               {(collapsed || openGroups.ops) && (
                 <div className="zb-group-items">
                   {can('/payments') && (
-                    <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title="Payments">
+                    <NavLink to="/payments" className={navLinkClass} onClick={closeMobile} title={t('nav.payments')}>
                       <span className="sb-icon"><NavIcon name="payments" /></span>
-                      <span className="sb-label">Payments</span>
+                      <span className="sb-label">{t('nav.payments')}</span>
                     </NavLink>
                   )}
                   {can('/dispatch') && (
-                    <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title="Dispatch">
+                    <NavLink to="/dispatch" className={navLinkClass} onClick={closeMobile} title={t('nav.dispatch')}>
                       <span className="sb-icon"><NavIcon name="dispatch" /></span>
-                      <span className="sb-label">Dispatch</span>
+                      <span className="sb-label">{t('nav.dispatch')}</span>
                       {dispatches.length > 0 && <span className="sb-badge">{dispatches.length}</span>}
                     </NavLink>
                   )}
                   {can('/inventory') && (
-                    <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title="Inventory">
+                    <NavLink to="/inventory" className={navLinkClass} onClick={closeMobile} title={t('nav.inventory')}>
                       <span className="sb-icon"><NavIcon name="inventory" /></span>
-                      <span className="sb-label">Inventory</span>
+                      <span className="sb-label">{t('nav.inventory')}</span>
                     </NavLink>
                   )}
                   {can('/complaints') && (
-                    <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title="Complaints">
+                    <NavLink to="/complaints" className={navLinkClass} onClick={closeMobile} title={t('nav.complaints')}>
                       <span className="sb-icon"><NavIcon name="complaints" /></span>
-                      <span className="sb-label">Complaints</span>
+                      <span className="sb-label">{t('nav.complaints')}</span>
                       {openComplaintsCount > 0 && <span className="sb-badge">{openComplaintsCount}</span>}
                     </NavLink>
                   )}
@@ -717,33 +720,33 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                   onClick={() => toggleGroup('admin')}
                 >
                   <span className="sb-chevron" aria-hidden="true">{openGroups.admin ? '▾' : '▸'}</span>
-                  <span className="sb-label">Admin</span>
+                  <span className="sb-label">{t('nav.admin')}</span>
                 </button>
                 {(collapsed || openGroups.admin) && (
                   <div className="zb-group-items">
-                    <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title="HRMS">
+                    <NavLink to="/hrms" className={navLinkClass} onClick={closeMobile} title={t('nav.hrms')}>
                       <span className="sb-icon"><NavIcon name="hrms" /></span>
-                      <span className="sb-label">HRMS</span>
+                      <span className="sb-label">{t('nav.hrms')}</span>
                     </NavLink>
-                    <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title="Reports">
+                    <NavLink to="/reports" className={navLinkClass} onClick={closeMobile} title={t('nav.reports')}>
                       <span className="sb-icon"><NavIcon name="reports" /></span>
-                      <span className="sb-label">Reports</span>
+                      <span className="sb-label">{t('nav.reports')}</span>
                     </NavLink>
-                    <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title="Price Lists">
+                    <NavLink to="/price-lists" className={navLinkClass} onClick={closeMobile} title={t('nav.priceLists')}>
                       <span className="sb-icon"><NavIcon name="lists" /></span>
-                      <span className="sb-label">Price Lists</span>
+                      <span className="sb-label">{t('nav.priceLists')}</span>
                     </NavLink>
-                    <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title="Team Access">
+                    <NavLink to="/team" className={navLinkClass} onClick={closeMobile} title={t('nav.teamAccess')}>
                       <span className="sb-icon"><NavIcon name="team" /></span>
-                      <span className="sb-label">Team Access</span>
+                      <span className="sb-label">{t('nav.teamAccess')}</span>
                     </NavLink>
-                    <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title="Activity Log">
+                    <NavLink to="/activity-log" className={navLinkClass} onClick={closeMobile} title={t('nav.activityLog')}>
                       <span className="sb-icon"><NavIcon name="activity" /></span>
-                      <span className="sb-label">Activity Log</span>
+                      <span className="sb-label">{t('nav.activityLog')}</span>
                     </NavLink>
-                    <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title="Settings">
+                    <NavLink to="/settings" className={navLinkClass} onClick={closeMobile} title={t('nav.settings')}>
                       <span className="sb-icon"><NavIcon name="settings" /></span>
-                      <span className="sb-label">Settings</span>
+                      <span className="sb-label">{t('nav.settings')}</span>
                     </NavLink>
                   </div>
                 )}
@@ -759,19 +762,19 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
                 await signOut();
                 nav('/login', { replace: true });
               }}
-              aria-label="Sign out"
+              aria-label={t('nav.signOut')}
             >
               <span className="sb-icon"><NavIcon name="logout" /></span>
-              <span className="sb-label">Sign out</span>
+              <span className="sb-label">{t('nav.signOut')}</span>
             </button>
             <button
               type="button"
               className="sb-collapse-btn"
               onClick={() => setCollapsed((c) => !c)}
-              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}
             >
               <span className="sb-icon"><NavIcon name={collapsed ? 'expand' : 'collapse'} /></span>
-              <span className="sb-label">Collapse</span>
+              <span className="sb-label">{collapsed ? t('nav.expand') : t('nav.collapse')}</span>
             </button>
           </div>
         </aside>
@@ -917,6 +920,7 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
             </PageErrorBoundary>
           )}
         </main>
+        <AppFooter companyName={companyName} />
         </div>
       </div>
     </div>
