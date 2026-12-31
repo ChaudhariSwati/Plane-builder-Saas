@@ -2981,84 +2981,57 @@ table.items td.r,
   }
 }
 
-/* ---------- Page Footer & Language Switcher ---------- */
-.crm-body {
-  display: flex;
-  flex-direction: column;
-  min-height: calc(100vh - 56px);
-}
-.crm-main {
-  flex: 1 0 auto;
-}
-.app-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 12px 24px;
-  border-top: 1px solid var(--line);
-  background: #f8fafc;
-  color: #475569;
-  font-size: 13.5px;
-  width: 100%;
-  max-width: 100%;
-}
-.app-footer-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.app-footer-sep {
-  color: #94a3b8;
-}
-.app-lang-picker {
+/* ---------- Header Language Switcher ---------- */
+.zb-lang-picker {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  color: #334155;
-  font-weight: 500;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, .2);
+  background: rgba(255, 255, 255, .08);
+  color: #e2e8f0;
+  flex-shrink: 0;
   cursor: pointer;
 }
-.app-lang-picker svg {
-  color: #1d4ed8;
+.zb-lang-picker:hover {
+  background: rgba(255, 255, 255, .14);
+  border-color: rgba(255, 255, 255, .32);
+}
+.zb-lang-picker svg {
   flex-shrink: 0;
+  color: #93c5fd;
 }
-.app-lang-label {
-  font-size: 13.5px;
-  white-space: nowrap;
-}
-.app-lang-picker select {
-  min-height: 36px;
-  padding: 5px 10px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  background: #ffffff;
-  color: #0f172a;
-  font-size: 13.5px;
+.zb-lang-picker select {
+  width: auto;
+  max-width: 126px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
+  outline: none;
 }
-.app-lang-picker select:hover {
-  border-color: #94a3b8;
+.zb-lang-picker select option {
+  color: #0f172a;
+  background: #ffffff;
 }
-.app-lang-picker select:focus-visible {
-  outline: 2px solid #1d4ed8;
-  outline-offset: 2px;
+.zb-lang-picker:focus-within {
+  outline: 2px solid #60a5fa;
+  outline-offset: 1px;
 }
 @media (max-width: 760px) {
-  .app-footer {
-    padding: 12px 14px;
-    flex-direction: column;
-    align-items: flex-start;
+  .zb-lang-picker {
+    padding: 0 6px;
   }
-  .app-lang-picker {
-    width: 100%;
-  }
-  .app-lang-picker select {
-    flex: 1;
-    min-width: 0;
-    font-size: 15px;
+  .zb-lang-picker select {
+    max-width: 82px;
+    font-size: 13px;
   }
 }

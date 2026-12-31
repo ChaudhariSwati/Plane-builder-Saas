@@ -3,8 +3,8 @@ import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'reac
 import { useApp } from './AppContext';
 import { useAuth } from './AuthContext';
 import { useI18n } from './I18nContext';
-import { AppFooter } from './components/AppFooter';
 import { ROLE_LABELS, canAccessRoute, isAdminRole } from './lib/auth';
+import type { AppLanguage } from './lib/i18n';
 import { todayISO } from './lib/format';
 import {
   collectNotifications,
@@ -174,7 +174,7 @@ export default function App() {
 
 function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable<ReturnType<typeof useAuth>['role']>; companyName?: string }) {
   const { profile: authProfile, signOut } = useAuth();
-  const { t } = useI18n();
+  const { lang, setLang, t, languages } = useI18n();
   const {
     ready,
     salesLoading,
@@ -412,6 +412,26 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
         <div className="topbar-right zb-topbar-right">
           <span className="zb-plan-text">{profile.planName || 'Pro plan'}</span>
           <span className="zb-org-text">{companyName || profile.name || 'Workspace'}</span>
+
+          <label className="zb-lang-picker" htmlFor="header-language-select" title={t('footer.language')}>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M2 12h20" />
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+            </svg>
+            <select
+              id="header-language-select"
+              value={lang}
+              aria-label={t('footer.language')}
+              onChange={(e) => setLang(e.target.value as AppLanguage)}
+            >
+              {languages.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.code === 'en' ? opt.nativeName : `${opt.nativeName} (${opt.englishName})`}
+                </option>
+              ))}
+            </select>
+          </label>
 
           {quickCreateItems.length > 0 && (
             <div className="zb-pop-wrap" ref={quickAddRef}>
@@ -920,7 +940,6 @@ function WorkspaceShell({ userRoleKey, companyName }: { userRoleKey: NonNullable
             </PageErrorBoundary>
           )}
         </main>
-        <AppFooter companyName={companyName} />
         </div>
       </div>
     </div>
